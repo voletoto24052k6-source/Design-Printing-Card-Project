@@ -17,7 +17,7 @@ from math import ceil
 from flask import Blueprint, current_app, abort, render_template, request
 import json
 from flask import Blueprint, current_app, abort, jsonify, render_template, request, session
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from flask import Blueprint, current_app, flash, redirect, render_template, request, session, abort, url_for
 from flask import Blueprint, current_app, flash, redirect, render_template, request, session, url_for, abort
 from datetime import date, datetime, timedelta
@@ -1238,6 +1238,43 @@ def save_edit(design_id: int):
 class CheckoutError(ValueError):
     pass
 
+# Chính sách thanh toán: chỉ thanh toán trực tuyến (chuyển khoản), cọc trước 40%, không nhận tiền mặt/COD.
+ONLINE_PAYMENT_METHOD = "Chuyển khoản ngân hàng"
+DEPOSIT_PERCENT = 40
+DEPOSIT_RATE = Decimal(DEPOSIT_PERCENT) / Decimal(100)
+
+def deposit_amount(total: Any) -> Decimal:
+    """Tiền cọc = 40% tổng đơn (đã gồm phí giao hàng), làm tròn về đồng."""
+    return (Decimal(str(total or 0)) * DEPOSIT_RATE).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+
+def bank_info() -> dict[str, str]:
+    """Thông tin nhận chuyển khoản, cấu hình trong .env (BANK_NAME, BANK_ACCOUNT_NO, BANK_ACCOUNT_NAME)."""
+    return {
+        "bank": os.getenv("BANK_NAME", "").strip(),
+        "account_no": os.getenv("BANK_ACCOUNT_NO", "").strip(),
+        "account_name": os.getenv("BANK_ACCOUNT_NAME", "").strip(),
+    }
+
+BANK_QR_FILE = "img/bank-qr.png"  # đặt ảnh QR của cửa hàng tại static/img/bank-qr.png
+
+def bank_qr_url() -> str | None:
+    """URL ảnh QR của cửa hàng nếu file tồn tại (kèm mtime để trình duyệt tải lại khi đổi ảnh)."""
+    path = Path(current_app.static_folder or "static") / BANK_QR_FILE
+    if not path.is_file():
+        return None
+    return url_for("static", filename=BANK_QR_FILE, v=int(path.stat().st_mtime))
+
+ZALO_SHOP_PHONE = "0347356652"  # tài khoản Zalo của cửa hàng (biểu tượng ở đầu trang)
+
+def contact_info() -> dict[str, str]:
+    """Liên hệ trực tiếp với cửa hàng: chỉ còn Zalo, hiển thị ở đầu trang web."""
+    return {"zalo": f"https://zalo.me/{ZALO_SHOP_PHONE}"}
+
+def zalo_link(phone: Any) -> str | None:
+    """Liên kết mở Zalo tới số điện thoại của khách (dùng cho nhân viên)."""
+    digits = re.sub(r"\D", "", str(phone or ""))
+    return f"https://zalo.me/{digits}" if 9 <= len(digits) <= 11 else None
+
 def customer_address(customer_id: int) -> str:
     connection = get_connection()
     try:
@@ -1325,8 +1362,8 @@ def create_order(
         raise CheckoutError("Giỏ hàng đang trống.")
     if not address or len(address) > 300:
         raise CheckoutError("Địa chỉ nhận hàng không hợp lệ.")
-    if payment_method != "Thanh toán khi nhận hàng (COD)":
-        raise CheckoutError("Hiện chỉ hỗ trợ ghi nhận COD, chưa có cổng thanh toán trực tuyến.")
+    if payment_method != ONLINE_PAYMENT_METHOD:
+        raise CheckoutError("Cửa hàng chỉ nhận thanh toán trực tuyến (chuyển khoản), không nhận tiền mặt/COD.")
 
     design_ids = list(quantities)
     marks = ", ".join("?" for _ in design_ids)
@@ -1704,7 +1741,7 @@ def checkout():
                 address=address, subtotal=subtotal,
             ), 503
         session.pop("cart", None)
-        flash("Đặt hàng thành công.", "success")
+        flash("Đặt hàng thành công. Vui lòng chuyển khoản tiền cọc 40% để cửa hàng bắt đầu xử lý đơn.", "success")
         return redirect(url_for("orders.detail", order_id=order_id))
 
     return render_page(
@@ -1732,7 +1769,7 @@ ORDER_TRANSITIONS = {
 }
 
 PAYMENT_LABELS = {
-    "Pending": "Chưa thanh toán", "Paid": "Đã thanh toán",
+    "Pending": "Chờ nhận cọc 40%", "Paid": "Đã nhận cọc 40%",
     "Failed": "Thất bại", "Refunded": "Đã hoàn tiền",
 }
 
@@ -1936,6 +1973,10 @@ def update_order_state(order_id: int, new_state: str, employee_id: int | None) -
                 f"Không thể chuyển đơn từ “{ORDER_STATE_LABELS.get(current, current)}” "
                 f"sang “{ORDER_STATE_LABELS.get(new_state, new_state)}”."
             )
+        if new_state == "Processing":
+            pay = cursor.execute("SELECT state FROM PAYMENT WHERE orderID = ?", (order_id,)).fetchone()
+            if pay is None or str(pay[0]).strip() != "Paid":
+                raise StaffError("Chưa nhận được tiền cọc 40% nên chưa thể chuyển đơn sang xử lý.")
         cursor.execute("UPDATE [ORDER] SET state = ? WHERE orderID = ?", (new_state, order_id))
         cursor.execute(
             "INSERT INTO ORDER_STATUS_HISTORY (orderID, newState, employeeID) VALUES (?, ?, ?)",
@@ -3041,6 +3082,9 @@ def create_app() -> Flask:
     app.jinja_env.globals.update(
         ORDER_STATE_LABELS=ORDER_STATE_LABELS, PAYMENT_LABELS=PAYMENT_LABELS,
         APPROVAL_LABELS=APPROVAL_LABELS, ORDER_STATES=ORDER_STATES,
+        deposit_amount=deposit_amount, DEPOSIT_PERCENT=DEPOSIT_PERCENT,
+        ONLINE_PAYMENT_METHOD=ONLINE_PAYMENT_METHOD, BANK_INFO=bank_info(), bank_qr_url=bank_qr_url,
+        CONTACT=contact_info(), zalo_link=zalo_link,
     )
     app.jinja_env.filters["money"] = lambda value: "{:,.0f} ₫".format(value or 0)
     app.jinja_env.filters["dt"] = lambda value: value.strftime("%d/%m/%Y %H:%M") if hasattr(value, "strftime") else (value or "")
