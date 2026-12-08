@@ -418,6 +418,9 @@ Không có quyền | PrintCard
 {% if orders %}<div class="table-wrap"><table><thead><tr><th>Mã</th><th>Ngày</th><th>Trạng thái</th><th>Tạm tính</th><th>Thanh toán</th></tr></thead><tbody>{% for item in orders %}<tr><td><a href="{{ url_for('orders.detail', order_id=item.id) }}">#{{ item.id }}</a></td><td>{{ item.date }}</td><td>{{ item.state }}</td><td>{{ "{:,.0f}".format(item.subtotal) }} ₫</td><td>{{ PAYMENT_LABELS.get(item.payment_state, item.payment_state or '—') }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<div class="empty-state"><h2>Chưa có đơn hàng</h2><a href="{{ url_for('catalog.index') }}">Duyệt mẫu</a></div>{% endif %}
 
 {% elif page == 'orders_detail' %}
+{% if item.paid|int > 0 %}
+<p class="notice" role="status"><strong>✅ Thanh toán thành công!</strong> Cửa hàng đã nhận {{ item.paid|int|money }} cho đơn #{{ item.id }}.</p>
+{% endif %}
 <p><a href="{{ url_for('orders.history') }}">← Lịch sử đơn hàng</a></p><section class="page-heading"><p class="eyebrow">ĐƠN HÀNG #{{ item.id }}</p><h1>{{ item.state }}</h1><p>{{ item.date }}</p></section>
 <div class="checkout-layout"><section class="dashboard-card"><h2>Sản phẩm</h2>{% for line in item.details %}<div class="order-line">{% if line.image %}<img class="cart-thumb" src="{{ url_for('static', filename=line.image, v=line.image_version) }}" alt="Thiết kế {{ line.design_name }}">{% endif %}<p>{{ line.design_name }} · {{ line.product_name }} × {{ line.quantity }} — {{ "{:,.0f}".format(line.total) }} ₫</p>
 {% if line.design_score %}<p class="muted">Đánh giá: thiết kế {{ line.design_score }}/5 · chất lượng in {{ line.quality_score }}/5</p>{% elif item.state == 'Delivered' %}<form class="review-form" method="post" action="{{ url_for('orders.review', order_id=item.id, detail_id=line.detail_id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><label>Thiết kế<select name="design" required><option value="">Chọn điểm</option>{% for score in range(1,6) %}<option value="{{ score }}">{{ score }} / 5</option>{% endfor %}</select></label><label>Chất lượng in<select name="quality" required><option value="">Chọn điểm</option>{% for score in range(1,6) %}<option value="{{ score }}">{{ score }} / 5</option>{% endfor %}</select></label><button type="submit">Gửi đánh giá</button></form>{% endif %}</div>{% endfor %}<p>Tạm tính: {{ "{:,.0f}".format(item.subtotal) }} ₫</p><p>Giao hàng: {{ item.shipping_method }} — {{ "{:,.0f}".format(item.shipping_fee) }} ₫</p><p class="price">Tổng thanh toán: {{ "{:,.0f}".format(item.total) }} ₫</p>{% set dep = deposit_amount(item.total) %}
@@ -425,8 +428,7 @@ Không có quyền | PrintCard
 <p>Tiền cọc {{ DEPOSIT_PERCENT }}%: <strong>{{ "{:,.0f}".format(dep) }} ₫</strong> · Còn lại: {{ "{:,.0f}".format((item.total or 0) - dep) }} ₫</p>
 {% set total = (item.total or 0)|int %}{% set paid = item.paid|int %}{% set rest = total - paid %}
 <p>Đã trả: <strong>{{ paid|money }}</strong>. Còn phải trả: <strong>{{ (rest if rest > 0 else 0)|money }}</strong></p>
-{% if paid > 0 and rest > 0 and item.payment_state == 'Paid' %}<p class="notice" role="status"><strong>Xác nhận thanh toán thành công:</strong> cửa hàng đã nhận {{ paid|money }}.</p>
-{% endif %}{% if rest > 0 and item.state != 'Cancelled' and item.payment_state != 'Refunded' %}
+{% if rest > 0 and item.state != 'Cancelled' and item.payment_state != 'Refunded' %}
 {% set full = paid > 0 or request.args.get('pay') == 'full' %}
 {% set amount = rest if full else dep|int %}
 <div class="notice">
@@ -436,7 +438,7 @@ Không có quyền | PrintCard
 {% if qr %}<p><img src="{{ qr }}" alt="Mã QR SePay đơn DH{{ item.id }}" style="max-width:260px;width:100%;background:#fff;padding:8px"></p>
 <p>{{ BANK_INFO.bank }}, {{ BANK_INFO.account_no }}, {{ BANK_INFO.account_name }}</p><p>Nội dung: <strong>DH{{ item.id }}</strong></p>
 <p class="muted" role="status">Trang tự cập nhật khi SePay xác nhận đã nhận tiền.</p>
-<script>setInterval(function(){fetch("{{ url_for('orders.payment_status', order_id=item.id) }}").then(function(r){return r.json()}).then(function(d){if(d.paid!=={{ paid }})location.reload()}).catch(function(){})},5000)</script>
+<script>setInterval(function(){fetch("{{ url_for('orders.payment_status', order_id=item.id) }}").then(function(r){return r.json()}).then(function(d){if(d.paid!=={{ paid }})location.replace(location.pathname+'?updated='+Date.now())}).catch(function(){})},5000)</script>
 {% else %}<p>Cửa hàng chưa cấu hình tài khoản nhận tiền. Vui lòng liên hệ qua Zalo.</p>{% endif %}</div>
 {% elif rest <= 0 %}<p class="notice">Đơn hàng đã được thanh toán đủ.</p>
 {% endif %}<p>Địa chỉ: {{ item.address }}</p></section>
