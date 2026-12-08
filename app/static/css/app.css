@@ -19,7 +19,7 @@
   --on-gold:#231a15;
   --soft:#3a2d24;
   --shadow:0 18px 50px rgba(0,0,0,.42);
-  --serif:"Playfair Display","Noto Serif","Times New Roman",Cambria,serif;
+  --serif:"Inter","Segoe UI",Arial,sans-serif;
   color:var(--ink);background:var(--bg)
 }
 *{box-sizing:border-box}
@@ -41,9 +41,9 @@ button.secondary:hover,.secondary:hover{background:rgba(243,234,217,.08);border-
 /* ---------- header (floating wine pill) ---------- */
 .site-header{position:sticky;top:.75rem;z-index:20;margin-top:.75rem;padding:0 1rem}
 .site-nav{max-width:1180px;margin:auto;padding:.7rem 1.6rem;display:flex;align-items:center;justify-content:space-between;gap:1.3rem;background:rgba(82,31,23,.94);border:1px solid rgba(212,176,106,.2);border-radius:38px;box-shadow:0 12px 34px rgba(0,0,0,.4);backdrop-filter:blur(14px)}
-.brand{display:flex;align-items:center;gap:.7rem;color:var(--ink);font-family:var(--serif);font-size:1.38rem;letter-spacing:.025em;font-weight:500}
+.brand{display:flex;align-items:center;gap:.7rem;color:var(--ink);font-family:var(--sans,Inter),sans-serif;font-size:1.3rem;letter-spacing:-.015em;font-weight:700}
 .brand:hover{color:var(--gold-hi);text-decoration:none}
-.brand-mark{width:30px;height:30px;border:1px solid var(--gold);color:var(--gold);display:grid;place-items:center;font:italic 1.15rem var(--serif);border-radius:50%}
+.brand-mark{width:30px;height:30px;border:1px solid var(--gold);color:var(--gold);display:grid;place-items:center;font:600 1rem Inter,sans-serif;border-radius:50%}
 .nav-links{display:flex;align-items:center;gap:1.15rem;flex-wrap:wrap}
 .nav-links>a{font-size:.92rem;color:var(--ink)}.nav-links>a:hover{color:var(--gold-hi)}
 .nav-links form{margin:0}
@@ -52,11 +52,30 @@ button.secondary:hover,.secondary:hover{background:rgba(243,234,217,.08);border-
 .nav-links .button,.nav-links .nav-cta{padding:.55rem 1rem;background:transparent;color:var(--ink);border-color:rgba(243,234,217,.6);font-size:.88rem;font-weight:600;box-shadow:none}
 .nav-links .button:hover,.nav-links .nav-cta:hover{background:var(--gold);border-color:var(--gold);color:var(--on-gold);filter:none}
 
+
+/* ---------- active navigation state ---------- */
+.nav-links>a{
+  display:inline-flex;align-items:center;justify-content:center;
+  min-height:40px;padding:.48rem .72rem;border:1px solid transparent;
+  border-radius:9px;color:var(--ink);font-weight:550;
+  transition:background .16s,border-color .16s,color .16s;
+}
+.nav-links>a:hover{
+  color:var(--gold-hi);background:rgba(243,234,217,.07);
+  text-decoration:none;
+}
+.nav-links>a.is-active{
+  color:#fff4dc;background:rgba(212,176,106,.16);
+  border-color:rgba(212,176,106,.48);font-weight:700;
+  box-shadow:inset 0 -2px 0 var(--gold);
+}
+.nav-links>a.is-active:hover{color:#fff;background:rgba(212,176,106,.21)}
+
 /* ---------- layout & typography ---------- */
 main{max-width:1180px;margin:3rem auto 5rem;padding:0 1.5rem}
 .page-heading{margin-bottom:1.7rem;max-width:760px}
-.page-heading h1,h1{font:500 clamp(2rem,4vw,3.05rem)/1.1 var(--serif);letter-spacing:-.02em;margin:.3rem 0 .7rem;color:var(--ink)}
-h2{font:500 1.45rem var(--serif);color:var(--ink)}
+.page-heading h1,h1{font:700 clamp(1.9rem,3.5vw,2.65rem)/1.18 Inter,"Segoe UI",Arial,sans-serif;letter-spacing:-.035em;margin:.3rem 0 .7rem;color:var(--ink)}
+h2{font:650 1.25rem/1.35 Inter,"Segoe UI",Arial,sans-serif;letter-spacing:-.015em;color:var(--ink)}
 .eyebrow{font-size:.68rem;letter-spacing:.2em;font-weight:700;color:var(--gold);margin:0 0 .55rem;text-transform:uppercase}
 .muted{color:var(--muted);line-height:1.6}
 strong{color:#fff7e8}
@@ -138,7 +157,7 @@ th{background:#3a2c23;color:var(--gold-hi);font-size:.78rem;letter-spacing:.08em
 
 /* ---------- footer ---------- */
 .site-footer{max-width:1180px;margin:0 auto;padding:1.3rem 1.5rem 2rem;border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:1rem;color:var(--muted);font-size:.82rem}
-.site-footer span:first-child{font-family:var(--serif);color:var(--gold)}
+.site-footer span:first-child{font-family:Inter,"Segoe UI",Arial,sans-serif;font-weight:650;color:var(--gold)}
 
 .cart-line{display:flex;align-items:center;gap:.8rem}
 .cart-thumb{width:96px;height:64px;object-fit:contain;background:#e8dfce;border:1px solid var(--line);border-radius:6px;flex:none}
@@ -334,3 +353,96 @@ body.role-orderstaff{--gold:#86c9a4;--gold-hi:#aee3c5;--gold-dark:#62a782;--wine
 body.role-customercare{--gold:#8dbfe8;--gold-hi:#b7d9f5;--gold-dark:#6a9fca;--wine:#17334b}
 [class*="role-"] .staff-menu .dashboard-card{border-top:3px solid var(--gold)}
 .ticket{margin-bottom:16px}.ticket.prio-high{border-left:4px solid #e0705c}
+/* ---------- two-way customer support ---------- */
+.customer-dashboard-card{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+.support-ticket-list{display:grid;gap:1rem}
+.support-ticket-card{margin-bottom:1rem}
+.support-ticket-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem}
+.support-ticket-heading h2{margin:.1rem 0 .5rem}
+.ticket-status{white-space:nowrap}
+.status-open{background:rgba(110,164,218,.16);color:#a9d4ff}
+.status-inprogress{background:rgba(212,176,106,.16);color:var(--gold-hi)}
+.status-forwarded{background:rgba(183,150,220,.16);color:#d6b8f5}
+.status-resolved{background:rgba(105,181,132,.16);color:#a8e2b8}
+.status-closed{background:rgba(185,170,149,.16);color:var(--muted)}
+.ticket-resolution{padding:.85rem 1rem;border-left:3px solid var(--gold);background:rgba(212,176,106,.08);border-radius:0 10px 10px 0}
+.support-form{max-width:760px}
+.support-form select,.support-form textarea,.support-reply-form textarea,.ticket-management-form select,.ticket-management-form textarea{display:block;width:100%;margin-top:.42rem;padding:.78rem .9rem;border:1px solid var(--field-line);border-radius:10px;font:inherit;outline:none;background:var(--field);color:var(--ink)}
+.support-form label,.support-reply-form label,.ticket-management-form label{display:block;margin-top:1rem}
+.support-form button,.support-reply-form button,.ticket-management-form button{margin-top:1rem}
+.support-ticket-detail{max-width:900px}
+.support-ticket-meta{display:flex;align-items:center;gap:1rem;flex-wrap:wrap}
+.ticket-conversation{display:grid;gap:.8rem;margin:1rem 0 1.5rem}
+.ticket-message{max-width:88%;padding:.85rem 1rem;border:1px solid var(--line);border-radius:14px;background:var(--paper-2);overflow-wrap:anywhere}
+.ticket-message.from-customer{justify-self:end;background:rgba(212,176,106,.1);border-color:rgba(212,176,106,.3)}
+.ticket-message.from-staff{justify-self:start;background:rgba(113,157,194,.1);border-color:rgba(113,157,194,.25)}
+.ticket-message p{margin:.25rem 0;white-space:pre-wrap}
+.ticket-message-author{font-size:.8rem;font-weight:700;color:var(--gold-hi)}
+.ticket-message-author span{font-weight:400;color:var(--muted);margin-left:.45rem}
+.ticket-original{padding:.9rem 1rem;background:rgba(0,0,0,.12);border-radius:12px;margin:1rem 0}
+.ticket-original p{white-space:pre-wrap;margin:.4rem 0 0}
+.support-reply-form,.ticket-management-form{padding:1rem;margin-top:1rem;border:1px solid var(--line);border-radius:14px;background:rgba(0,0,0,.1)}
+.ticket-management-form{display:grid;grid-template-columns:1fr 1fr;gap:.25rem 1rem}
+.ticket-management-form label:last-of-type{grid-column:1/-1}
+.ticket-management-form button{justify-self:start}
+@media(max-width:650px){.customer-dashboard-card{align-items:stretch}.customer-dashboard-card .action-row{width:100%}.support-ticket-heading{flex-direction:column}.ticket-message{max-width:100%}.ticket-management-form{grid-template-columns:1fr}.ticket-management-form label:last-of-type{grid-column:auto}}
+
+
+/* ---------- staff support ticket status filters ---------- */
+.ticket-status-filters{
+  display:flex;align-items:center;flex-wrap:wrap;gap:.7rem;
+  margin:1.25rem 0 1.65rem;padding:.25rem 0;
+}
+.ticket-filter-link{
+  display:inline-flex;align-items:center;justify-content:center;
+  min-height:40px;padding:.55rem 1rem;border:1px solid rgba(212,176,106,.28);
+  border-radius:9px;background:rgba(45,35,29,.72);color:var(--ink);
+  font-size:.9rem;font-weight:550;white-space:nowrap;
+  transition:background .16s,border-color .16s,color .16s;
+}
+.ticket-filter-link:hover{
+  color:var(--gold-hi);border-color:rgba(212,176,106,.6);
+  background:rgba(212,176,106,.09);text-decoration:none;
+}
+.ticket-filter-link.is-active{
+  color:var(--on-gold);background:var(--gold);border-color:var(--gold);
+  font-weight:700;box-shadow:0 3px 10px rgba(0,0,0,.18);
+}
+.ticket{margin-bottom:1.25rem}
+@media(max-width:720px){
+  .ticket-status-filters{gap:.55rem;margin:1rem 0 1.35rem}
+  .ticket-filter-link{min-height:38px;padding:.48rem .78rem;font-size:.86rem}
+  .nav-links>a{min-height:38px;padding:.42rem .65rem}
+}
+
+
+/* ---------- studio intro banner (catalog top) ---------- */
+.studio-intro-banner{
+  margin:0 0 1.85rem;
+  padding:1.35rem 1.6rem;
+  text-align:center;
+  background:linear-gradient(180deg,rgba(82,31,23,.48) 0%,rgba(45,35,29,.88) 100%);
+  border:1px solid rgba(212,176,106,.34);
+  border-radius:18px;
+  box-shadow:0 10px 30px rgba(0,0,0,.26);
+}
+.studio-intro-name{
+  margin:0 0 .35rem;
+  font:700 clamp(1.25rem,2.4vw,1.6rem)/1.25 Inter,"Segoe UI",Arial,sans-serif;
+  letter-spacing:-.015em;
+  color:var(--gold-hi);
+}
+.studio-intro-line{
+  margin:.28rem 0;
+  font-size:clamp(.95rem,1.4vw,1.05rem);
+  line-height:1.55;
+  font-weight:500;
+  color:var(--ink);
+}
+.studio-intro-line a{
+  color:var(--gold-hi);
+  font-weight:700;
+}
+@media(max-width:720px){
+  .studio-intro-banner{padding:1.1rem 1rem;margin-bottom:1.4rem;border-radius:14px}
+}

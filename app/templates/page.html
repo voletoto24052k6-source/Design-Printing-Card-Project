@@ -49,6 +49,9 @@ Xác nhận đơn | PrintCard
 {% elif page == 'dashboard' %}
 Tài khoản | PrintCard
 
+{% elif page in ('customer_tickets', 'customer_ticket_new', 'customer_ticket_detail') %}
+Hỗ trợ khách hàng | PrintCard
+
 {% elif page == 'staff_orders' %}
 Đơn hàng | PrintCard Studio
 
@@ -82,8 +85,10 @@ Không có quyền | PrintCard
 {% endif %}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,500;0,600;0,700;1,500&display=swap">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css', v='20261118e') }}">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;650;700&display=swap">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css', v='20261208-ui2') }}">
   <link rel="icon" href="{{ url_for('static', filename='img/Logo.png') }}">
 </head>
 <body class="role-{{ session.get('staff_role') or session.get('role', 'guest') }}">
@@ -92,25 +97,25 @@ Không có quyền | PrintCard
     <nav class="site-nav" aria-label="Điều hướng chính">
       <a class="brand" href="{{ url_for('index') }}"><span class="brand-mark" aria-hidden="true">P</span><span>Design&Print Studio</span></a>
       <div class="nav-links">
-        <a href="{{ url_for('catalog.index') }}">Bộ sưu tập</a>
+        <a href="{{ url_for('catalog.index') }}" class="{% if request.endpoint in ['catalog.index', 'catalog.template_detail'] %}is-active{% endif %}" {% if request.endpoint in ['catalog.index', 'catalog.template_detail'] %}aria-current="page"{% endif %}>Bộ sưu tập</a>
         {% if session.get('account_id') or session.get('customer_email') %}
           {% if session.get('role') == 'customer' %}
-            <a href="{{ url_for('designs.mine') }}">Thiết kế</a>
-            <a href="{{ url_for('cart.index') }}">Giỏ hàng</a>
-            <a href="{{ url_for('orders.history') }}">Đơn hàng</a>
-            <a href="{{ url_for('account.profile') }}">Hồ sơ</a>
+            <a href="{{ url_for('designs.mine') }}" class="{% if request.endpoint in ['designs.mine', 'designs.editor'] %}is-active{% endif %}" {% if request.endpoint in ['designs.mine', 'designs.editor'] %}aria-current="page"{% endif %}>Thiết kế</a>
+            <a href="{{ url_for('cart.index') }}" class="{% if request.endpoint in ['cart.index', 'cart.checkout'] %}is-active{% endif %}" {% if request.endpoint in ['cart.index', 'cart.checkout'] %}aria-current="page"{% endif %}>Giỏ hàng</a>
+            <a href="{{ url_for('orders.history') }}" class="{% if request.endpoint in ['orders.history', 'orders.detail'] %}is-active{% endif %}" {% if request.endpoint in ['orders.history', 'orders.detail'] %}aria-current="page"{% endif %}>Đơn hàng</a>
+            <a href="{{ url_for('support.customer_tickets') }}" class="{% if request.endpoint in ['support.customer_tickets', 'support.customer_ticket_new', 'support.customer_ticket_detail'] %}is-active{% endif %}" {% if request.endpoint in ['support.customer_tickets', 'support.customer_ticket_new', 'support.customer_ticket_detail'] %}aria-current="page"{% endif %}>Hỗ trợ</a>
+            <a href="{{ url_for('account.profile') }}" class="{% if request.endpoint in ['account.profile', 'account.password'] %}is-active{% endif %}" {% if request.endpoint in ['account.profile', 'account.password'] %}aria-current="page"{% endif %}>Hồ sơ</a>
           {% elif session.get('role') == 'employee' %}
-            <a href="{{ url_for('auth.employee_home') }}">Bàn làm việc</a>
-            {% if session.get('staff_role') == 'designer' %}<a href="{{ url_for('staff.templates') }}">Mẫu thiết kế</a>
-            {% elif session.get('staff_role') == 'orderstaff' %}<a href="{{ url_for('staff.order_list') }}">Đơn & thanh toán</a>
-            {% elif session.get('staff_role') == 'customercare' %}<a href="{{ url_for('staff.tickets') }}">Phiếu hỗ trợ</a><a href="{{ url_for('staff.customers') }}">Khách hàng</a><a href="{{ url_for('staff.order_list') }}">Tra đơn</a>{% endif %}
-            <a href="{{ url_for('account.profile') }}">Hồ sơ</a>
+            <a href="{{ url_for('auth.employee_home') }}" class="{% if request.endpoint == 'auth.employee_home' %}is-active{% endif %}" {% if request.endpoint == 'auth.employee_home' %}aria-current="page"{% endif %}>Bàn làm việc</a>
+            {% if session.get('staff_role') == 'orderstaff' %}<a href="{{ url_for('staff.order_list') }}" class="{% if request.endpoint in ['staff.order_list', 'staff.order_detail', 'staff.order_set_state', 'staff.order_set_payment'] %}is-active{% endif %}" {% if request.endpoint in ['staff.order_list', 'staff.order_detail', 'staff.order_set_state', 'staff.order_set_payment'] %}aria-current="page"{% endif %}>Đơn &amp; thanh toán</a>
+            {% elif session.get('staff_role') == 'customercare' %}<a href="{{ url_for('staff.tickets') }}" class="{% if request.endpoint in ['staff.tickets', 'staff.ticket_update', 'staff.ticket_reply'] %}is-active{% endif %}" {% if request.endpoint in ['staff.tickets', 'staff.ticket_update', 'staff.ticket_reply'] %}aria-current="page"{% endif %}>Phiếu hỗ trợ</a><a href="{{ url_for('staff.customers') }}" class="{% if request.endpoint == 'staff.customers' %}is-active{% endif %}" {% if request.endpoint == 'staff.customers' %}aria-current="page"{% endif %}>Khách hàng</a><a href="{{ url_for('staff.order_list') }}" class="{% if request.endpoint in ['staff.order_list', 'staff.order_detail', 'staff.order_set_state', 'staff.order_set_payment'] %}is-active{% endif %}" {% if request.endpoint in ['staff.order_list', 'staff.order_detail', 'staff.order_set_state', 'staff.order_set_payment'] %}aria-current="page"{% endif %}>Tra đơn</a>{% endif %}
+            <a href="{{ url_for('account.profile') }}" class="{% if request.endpoint in ['account.profile', 'account.password'] %}is-active{% endif %}" {% if request.endpoint in ['account.profile', 'account.password'] %}aria-current="page"{% endif %}>Hồ sơ</a>
           {% elif session.get('role') == 'admin' %}
-            <a href="{{ url_for('auth.admin_home') }}">Quản trị</a>
-            <a href="{{ url_for('admin.accounts') }}">Quản lý tài khoản</a>
+            <a href="{{ url_for('auth.admin_home') }}" class="{% if request.endpoint == 'auth.admin_home' %}is-active{% endif %}" {% if request.endpoint == 'auth.admin_home' %}aria-current="page"{% endif %}>Quản trị</a>
+            <a href="{{ url_for('admin.accounts') }}" class="{% if request.endpoint in ['admin.accounts', 'admin.account_new', 'admin.account_edit'] %}is-active{% endif %}" {% if request.endpoint in ['admin.accounts', 'admin.account_new', 'admin.account_edit'] %}aria-current="page"{% endif %}>Quản lý tài khoản</a>
             <a href="{{ url_for('staff.templates', status='Rejected') }}">Trạng thái mẫu</a>
-            <a href="{{ url_for('admin.stats') }}">Thống kê</a>
-            <a href="{{ url_for('account.profile') }}">Hồ sơ</a>
+            <a href="{{ url_for('admin.stats') }}" class="{% if request.endpoint == 'admin.stats' %}is-active{% endif %}" {% if request.endpoint == 'admin.stats' %}aria-current="page"{% endif %}>Thống kê</a>
+            <a href="{{ url_for('account.profile') }}" class="{% if request.endpoint in ['account.profile', 'account.password'] %}is-active{% endif %}" {% if request.endpoint in ['account.profile', 'account.password'] %}aria-current="page"{% endif %}>Hồ sơ</a>
           {% endif %}
           <form method="post" action="{{ url_for('auth.logout') }}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -127,6 +132,12 @@ Không có quyền | PrintCard
     {% if messages %}<ul class="messages">{% for category, message in messages %}<li class="{{ category }}">{{ message }}</li>{% endfor %}</ul>{% endif %}
   {% endwith %}
   <main class="{% if request.endpoint == 'auth.login' %}login-main{% elif request.endpoint == 'auth.register' %}auth-main{% endif %}">{% if page == 'catalog_index' %}
+<section class="studio-intro-banner" aria-label="Thông tin giới thiệu studio">
+  <p class="studio-intro-name">Design&amp;Print Card</p>
+  <p class="studio-intro-line">Hotline (Zalo): <a href="{{ CONTACT.zalo }}" target="_blank" rel="noopener">0347356652</a></p>
+  <p class="studio-intro-line">Làm việc tất cả các ngày, từ 8h–20h</p>
+  <p class="studio-intro-line">Địa chỉ: 97 Man Thiện, phường Tăng Nhơn Phú A, Thủ Đức, Tp.HCM</p>
+</section>
 <section class="page-heading">
   <p class="eyebrow">IN ẤN THEO PHONG CÁCH CỦA BẠN</p>
   <h1>Bộ sưu tập thiết kế</h1>
@@ -203,7 +214,7 @@ Không có quyền | PrintCard
           <div class="face">
             <span class="c-emblem"></span>
             <span class="c-mark">P</span>
-            <div class="c-name">Minh Anh Studio</div>
+            <div class="c-name">Design&Print Studio</div>
             <div class="c-role">Creative Director</div>
             <div class="c-lines"><i></i><i></i><i></i></div>
             <span class="foil"></span>
@@ -350,7 +361,7 @@ Không có quyền | PrintCard
 {% if design_id %}<form class="add-to-cart" method="post" action="{{ url_for('cart.add', design_id=design_id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><label>Số lượng<input type="number" name="quantity" min="1" value="1" required></label><button type="submit">Thêm giỏ hàng</button></form>{% endif %}
 <p><a href="{{ url_for('designs.mine') }}">Thiết kế đã lưu</a></p>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/fabric.js/5.3.0/fabric.min.js" defer></script>
-<script src="{{ url_for('static', filename='js/design-editor.js', v='20261118e') }}" defer></script>
+<script src="{{ url_for('static', filename='js/design-editor.js', v='20261208-ui2') }}" defer></script>
 
 {% elif page == 'cart_index' %}
 <section class="page-heading"><p class="eyebrow">ĐẶT HÀNG</p><h1>Giỏ hàng</h1></section>
@@ -432,9 +443,45 @@ Không có quyền | PrintCard
 <section class="dashboard-card"><h2>Lịch sử trạng thái</h2><ol>{% for entry in item.history %}<li>{{ entry.state }} · {{ entry.time }}</li>{% endfor %}</ol></section></div>
 
 {% elif page == 'dashboard' %}
-<section class="page-heading"><p class="eyebrow">TÀI KHOẢN KHÁCH HÀNG</p><h1>Xin chào, {{ customer_name }}</h1></section>
-<div class="dashboard-card">
+<section class="page-heading"><p class="eyebrow">TÀI KHOẢN KHÁCH HÀNG</p><h1>Xin chào, {{ customer_name }}</h1><p class="muted">Quản lý đơn hàng, thiết kế và yêu cầu hỗ trợ của bạn tại một nơi.</p></section>
+<div class="dashboard-card customer-dashboard-card">
   <p>Đang đăng nhập bằng {{ customer_email }}.</p>
+  <div class="action-row"><a class="button" href="{{ url_for('support.customer_tickets') }}">Xem phiếu hỗ trợ</a><a class="button secondary" href="{{ url_for('support.customer_ticket_new') }}">Gửi yêu cầu hỗ trợ</a></div>
+</div>
+
+{% elif page == 'customer_tickets' %}
+<section class="page-heading"><p class="eyebrow">TRUNG TÂM HỖ TRỢ</p><h1>Phiếu hỗ trợ của tôi</h1><p class="muted">Theo dõi phản hồi và tiến độ xử lý yêu cầu từ cửa hàng. Để được lưu lịch sử trao đổi, hãy gửi tin nhắn trong phiếu; Zalo chỉ là kênh liên hệ nhanh.</p></section>
+<p class="action-row"><a class="button" href="{{ url_for('support.customer_ticket_new') }}">+ Gửi phiếu hỗ trợ</a><a href="{{ url_for('dashboard') }}">← Tài khoản</a></p>
+{% if items %}<div class="support-ticket-list">{% for t in items %}<article class="dashboard-card support-ticket-card">
+  <div class="support-ticket-heading"><div><p class="eyebrow">PHIẾU #{{ t.id }}{% if t.order_id %} · ĐƠN #{{ t.order_id }}{% endif %}</p><h2>{{ t.type }}</h2></div><span class="badge ticket-status status-{{ t.status|lower }}">{{ statuses.get(t.status, t.status) }}</span></div>
+  <p>{{ t.content }}</p><p class="muted">Gửi lúc {{ t.created_at|dt }} · Ưu tiên {{ 'Cao' if t.priority == 'High' else 'Bình thường' }}</p>
+  {% if t.resolution %}<p class="ticket-resolution"><strong>Kết quả xử lý:</strong> {{ t.resolution }}</p>{% endif %}
+  <a class="button secondary" href="{{ url_for('support.customer_ticket_detail', ticket_id=t.id) }}">Xem trao đổi</a>
+</article>{% endfor %}</div>
+{% else %}<div class="empty-state"><h2>Bạn chưa có phiếu hỗ trợ</h2><p>Nếu cần tư vấn sản phẩm, hỗ trợ thiết kế hoặc giải quyết vấn đề đơn hàng, hãy gửi yêu cầu cho cửa hàng.</p><a class="button" href="{{ url_for('support.customer_ticket_new') }}">Tạo phiếu đầu tiên</a></div>{% endif %}
+
+{% elif page == 'customer_ticket_new' %}
+<p><a href="{{ url_for('support.customer_tickets') }}">← Phiếu hỗ trợ của tôi</a></p>
+<section class="page-heading"><p class="eyebrow">TRUNG TÂM HỖ TRỢ</p><h1>Gửi yêu cầu hỗ trợ</h1><p class="muted">Nhân viên CSKH sẽ tiếp nhận và phản hồi ngay trong phiếu này.</p></section>
+<form class="profile-form support-form" method="post" action="{{ url_for('support.customer_ticket_new') }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>Loại yêu cầu<select name="ticket_type" required>{% for key, label in ticket_types.items() %}<option value="{{ key }}" {% if values.ticket_type == key %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+  <label>Đơn hàng liên quan <span class="muted">(không bắt buộc)</span><select name="order_id"><option value="">Không liên quan đến đơn hàng</option>{% for order_id in order_options %}<option value="{{ order_id }}" {% if values.order_id == order_id|string %}selected{% endif %}>Đơn #{{ order_id }}</option>{% endfor %}</select></label>
+  <label>Mức độ ưu tiên<select name="priority"><option value="Normal" {% if values.priority == 'Normal' %}selected{% endif %}>Bình thường</option><option value="High" {% if values.priority == 'High' %}selected{% endif %}>Cao</option></select></label>
+  <label>Nội dung cần hỗ trợ<textarea name="content" rows="6" maxlength="2000" required placeholder="Mô tả cụ thể vấn đề hoặc thông tin bạn cần tư vấn...">{{ values.content }}</textarea></label>
+  <p class="form-hint">Tối đa 2.000 ký tự. Không gửi mật khẩu hoặc thông tin thanh toán nhạy cảm.</p>
+  <button type="submit">Gửi phiếu hỗ trợ</button>
+</form>
+
+{% elif page == 'customer_ticket_detail' %}
+<p><a href="{{ url_for('support.customer_tickets') }}">← Phiếu hỗ trợ của tôi</a></p>
+<section class="page-heading"><p class="eyebrow">PHIẾU HỖ TRỢ #{{ item.id }}</p><h1>{{ item.type }}</h1><p class="muted">{{ statuses.get(item.status, item.status) }} · Gửi lúc {{ item.created_at|dt }}{% if item.order_id %} · Đơn hàng #{{ item.order_id }}{% endif %}</p></section>
+<div class="dashboard-card support-ticket-detail"><div class="support-ticket-meta"><span class="badge ticket-status status-{{ item.status|lower }}">{{ statuses.get(item.status, item.status) }}</span><span class="muted">Ưu tiên {{ 'Cao' if item.priority == 'High' else 'Bình thường' }}</span></div>
+<h2>Nội dung yêu cầu ban đầu</h2><p>{{ item.content }}</p>
+{% if item.resolution %}<div class="ticket-resolution"><strong>Kết quả xử lý:</strong> {{ item.resolution }}</div>{% endif %}
+<h2>Trao đổi với nhân viên CSKH</h2>
+<div class="ticket-conversation">{% for m in messages %}<article class="ticket-message {% if m.sender_type == 'Customer' %}from-customer{% else %}from-staff{% endif %}"><p class="ticket-message-author">{% if m.sender_type == 'Customer' %}Bạn{% else %}Nhân viên CSKH{% endif %} <span>{{ m.created_at|dt }}</span></p><p>{{ m.message }}</p></article>{% else %}<p class="muted">Chưa có phản hồi nào.</p>{% endfor %}</div>
+{% if item.status != 'Closed' %}<form class="support-reply-form" method="post" action="{{ url_for('support.customer_ticket_detail', ticket_id=item.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><label>Gửi phản hồi<textarea name="message" rows="4" maxlength="2000" required placeholder="Nhập nội dung phản hồi..."></textarea></label><button type="submit">Gửi phản hồi</button></form>{% else %}<p class="notice">Phiếu này đã đóng. Nếu cần hỗ trợ thêm, vui lòng tạo phiếu mới.</p>{% endif %}
 </div>
 
 {% elif page == 'staff_orders' %}
@@ -473,15 +520,25 @@ Không có quyền | PrintCard
 </section></div>
 
 {% elif page == 'staff_tickets' %}
-<section class="page-heading"><h1>Phiếu hỗ trợ khách hàng</h1></section>
-<p class="action-row"><a href="{{ url_for('staff.tickets') }}">Tất cả</a>{% for k, v in statuses.items() %}<a href="{{ url_for('staff.tickets', status=k) }}">{{ v }}</a>{% endfor %}</p>
-{% for t in rows %}<article class="dashboard-card ticket prio-{{ t[6]|lower }}">
-<h2>#{{ t[0] }} {{ t[1] }}</h2><p class="muted">{{ t[4] }}, ưu tiên {{ t[6] }}, {{ t[10]|dt }}, SĐT {{ t[2] or 'chưa có' }}{% if t[3] %}, <a href="{{ url_for('staff.order_detail', order_id=t[3]) }}">đơn #{{ t[3] }}</a>{% endif %}</p>
-<p>{{ t[5] }}</p>{% if t[9] %}<p class="muted">Kết quả: {{ t[9] }}</p>{% endif %}
-<form method="post" action="{{ url_for('staff.ticket_update', ticket_id=t[0]) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-<label>Trạng thái<select name="status">{% for k, v in statuses.items() %}<option value="{{ k }}" {% if t[7] == k %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
-<label>Chuyển đến<select name="forward">{% for k, v in forwards.items() %}<option value="{{ k }}" {% if (t[8] or '') == k %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
-<label>Ghi chú / kết quả<textarea name="note" maxlength="500"></textarea></label><button type="submit">Lưu phiếu</button></form></article>
+<section class="page-heading"><p class="eyebrow">CHĂM SÓC KHÁCH HÀNG</p><h1>Phiếu hỗ trợ khách hàng</h1><p class="muted">Tiếp nhận yêu cầu, trao đổi trực tiếp và cập nhật tiến độ xử lý.</p></section>
+<nav class="ticket-status-filters" aria-label="Lọc trạng thái phiếu hỗ trợ">
+  <a href="{{ url_for('staff.tickets') }}" class="ticket-filter-link {% if not status %}is-active{% endif %}" {% if not status %}aria-current="page"{% endif %}>Tất cả</a>
+  {% for k, v in statuses.items() %}
+    <a href="{{ url_for('staff.tickets', status=k) }}" class="ticket-filter-link {% if status == k %}is-active{% endif %}" {% if status == k %}aria-current="page"{% endif %}>{{ v }}</a>
+  {% endfor %}
+</nav>
+{% for t in rows %}<article class="dashboard-card ticket support-ticket-card prio-{{ t.priority|lower }}">
+  <div class="support-ticket-heading"><div><p class="eyebrow">PHIẾU #{{ t.id }}{% if t.order_id %} · <a href="{{ url_for('staff.order_detail', order_id=t.order_id) }}">ĐƠN #{{ t.order_id }}</a>{% endif %}</p><h2>{{ t.name }}</h2></div><span class="badge ticket-status status-{{ t.status|lower }}">{{ statuses.get(t.status, t.status) }}</span></div>
+  <p class="muted">{{ t.type }} · Ưu tiên {{ 'Cao' if t.priority == 'High' else 'Bình thường' }} · {{ t.created_at|dt }} · SĐT {{ t.phone or 'chưa có' }}</p>
+  <div class="ticket-original"><strong>Yêu cầu ban đầu</strong><p>{{ t.content }}</p></div>
+  <h3>Lịch sử trao đổi</h3><div class="ticket-conversation">{% for m in t.messages %}<article class="ticket-message {% if m.sender_type == 'Customer' %}from-customer{% else %}from-staff{% endif %}"><p class="ticket-message-author">{% if m.sender_type == 'Customer' %}Khách hàng{% else %}Nhân viên{% endif %} <span>{{ m.created_at|dt }}</span></p><p>{{ m.message }}</p></article>{% else %}<p class="muted">Chưa có trao đổi.</p>{% endfor %}</div>
+  {% if t.status != 'Closed' %}<form class="support-reply-form" method="post" action="{{ url_for('staff.ticket_reply', ticket_id=t.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><label>Phản hồi khách hàng<textarea name="message" rows="3" maxlength="2000" required placeholder="Nhập câu trả lời khách hàng sẽ nhìn thấy..."></textarea></label><button type="submit">Gửi phản hồi</button></form>{% endif %}
+  <form class="ticket-management-form" method="post" action="{{ url_for('staff.ticket_update', ticket_id=t.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Trạng thái<select name="status">{% for k, v in statuses.items() %}<option value="{{ k }}" {% if t.status == k %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+    <label>Chuyển đến<select name="forward">{% for k, v in forwards.items() %}<option value="{{ k }}" {% if t.forward == k %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+    <label>Kết quả xử lý (khách hàng sẽ xem)<textarea name="note" maxlength="500" placeholder="Tóm tắt kết quả xử lý để khách hàng theo dõi...">{{ t.resolution or '' }}</textarea></label><button class="secondary" type="submit">Lưu trạng thái</button>
+  </form>
+</article>
 {% else %}<div class="empty-state"><h2>Không có phiếu nào</h2></div>{% endfor %}
 
 {% elif page == 'staff_customers' %}
@@ -613,7 +670,7 @@ Không có quyền | PrintCard
 <h1>Không có quyền truy cập</h1><p>Tài khoản hiện tại không được phép mở trang này.</p>
 
 {% endif %}</main>
-  {% if session.get('role') not in ('employee', 'admin') %}<a class="zalo-float" href="{{ CONTACT.zalo }}" target="_blank" rel="noopener" aria-label="Chat Zalo với cửa hàng" title="Chat Zalo với cửa hàng">Zalo</a>{% endif %}
+  {% if session.get('role') not in ('employee', 'admin') %}<a class="zalo-float" href="{{ CONTACT.zalo }}" target="_blank" rel="noopener" aria-label="Liên hệ nhanh qua Zalo" title="Liên hệ nhanh qua Zalo; nội dung trao đổi không được lưu trong phiếu hỗ trợ">Zalo</a>{% endif %}
   <footer class="site-footer"><span>PrintCard Studio</span><span>Thiết kế tinh tế · In ấn chỉn chu</span></footer>
 <script>
 (function () {
@@ -644,3 +701,4 @@ Không có quyền | PrintCard
 </script>
 </body>
 </html>
+Đang phân tích

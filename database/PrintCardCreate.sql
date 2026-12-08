@@ -240,6 +240,31 @@ CREATE TABLE SUPPORT_TICKET_LOG (
 );
 GO
 
+
+-- Nội dung trao đổi hai chiều giữa khách hàng và nhân viên trên từng phiếu hỗ trợ
+CREATE TABLE SUPPORT_TICKET_MESSAGE (
+    messageID   INT IDENTITY(1,1) CONSTRAINT PK_SUPPORT_TICKET_MESSAGE PRIMARY KEY,
+    ticketID    INT            NOT NULL,
+    senderType  NVARCHAR(20)   NOT NULL,  -- Customer / Employee / Admin
+    senderID    INT            NOT NULL,  -- customerID, employeeID hoặc adminID tùy senderType
+    message     NVARCHAR(2000) NOT NULL,
+    createdAt   DATETIME2(0)   NOT NULL CONSTRAINT DF_SUPPORT_TICKET_MESSAGE_createdAt DEFAULT SYSDATETIME(),
+    CONSTRAINT CK_SUPPORT_TICKET_MESSAGE_senderType
+        CHECK (senderType IN (N'Customer', N'Employee', N'Admin')),
+    CONSTRAINT CK_SUPPORT_TICKET_MESSAGE_message
+        CHECK (LEN(LTRIM(RTRIM(message))) > 0),
+    CONSTRAINT FK_SUPPORT_TICKET_MESSAGE_TICKET
+        FOREIGN KEY (ticketID) REFERENCES SUPPORT_TICKET(ticketID)
+);
+GO
+
+IF OBJECT_ID('SEPAY_TRANSACTION') IS NULL
+CREATE TABLE SEPAY_TRANSACTION (
+    sepayID BIGINT PRIMARY KEY,
+    orderID INT NOT NULL,
+    amount DECIMAL(18,2) NOT NULL
+);
+
 CREATE INDEX IX_TEMPLATE_product        ON TEMPLATE(productID);
 CREATE INDEX IX_CUSTOM_DESIGN_template  ON CUSTOM_DESIGN(templateID);
 CREATE INDEX IX_CUSTOM_DESIGN_customer  ON CUSTOM_DESIGN(customerID);
@@ -257,4 +282,6 @@ CREATE INDEX IX_TICKET_order            ON SUPPORT_TICKET(orderID);
 CREATE INDEX IX_TICKET_status           ON SUPPORT_TICKET(status);
 CREATE INDEX IX_TICKET_handler          ON SUPPORT_TICKET(handlerID);
 CREATE INDEX IX_TICKETLOG_ticket        ON SUPPORT_TICKET_LOG(ticketID);
+CREATE INDEX IX_TICKET_MESSAGE_ticket_created
+    ON SUPPORT_TICKET_MESSAGE(ticketID, createdAt, messageID);
 GO

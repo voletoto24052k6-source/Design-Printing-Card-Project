@@ -28,6 +28,7 @@ from urllib.parse import urlparse, urlencode
 import unicodedata
 from contextlib import contextmanager
 from flask import g
+from werkzeug.exceptions import HTTPException
 
 def render_page(page: str, **context: Any):
     return render_template("page.html", page=page, **context)
@@ -115,7 +116,7 @@ def login_required(view: F) -> F:
     def wrapped(*args: Any, **kwargs: Any) -> Any:
         if not (session.get("account_id") or session.get("customer_email")):
             flash("Vui lòng đăng nhập để tiếp tục.", "info")
-            return redirect(url_for("auth.login"))
+            return redirect(url_for("auth.login", next=request.url))
         return view(*args, **kwargs)
 
     return wrapped  # type: ignore[return-value]
@@ -297,7 +298,7 @@ def password_policy_error(password: str) -> str | None:
 _ROLE_NAMES = {"customer": "Khách hàng", "employee": "Nhân viên", "admin": "Quản trị viên"}
 
 _ROLE_HOME = {
-    "customer": "dashboard",
+    "customer": "catalog.index",
     "employee": "auth.employee_home",
     "admin": "auth.admin_home",
 }
@@ -414,6 +415,27 @@ def register():
 
     return render_page("auth_register", values=values)
 
+def _safe_login_destination(candidate: str | None) -> str | None:
+    """Accept only a local path or an absolute URL on this same host."""
+    if not candidate:
+        return None
+    candidate = candidate.strip()
+    if not candidate or candidate.startswith(("//", "\\\\")):
+        return None
+    parsed = urlparse(candidate)
+    if parsed.scheme or parsed.netloc:
+        if parsed.scheme not in {"http", "https"} or parsed.netloc != request.host:
+            return None
+        path = parsed.path or "/"
+    else:
+        if not candidate.startswith("/") or candidate.startswith("//"):
+            return None
+        path = parsed.path or "/"
+    if path.startswith("/auth/login") or path.startswith("/auth/register"):
+        return None
+    return path + (f"?{parsed.query}" if parsed.query else "") + (f"#{parsed.fragment}" if parsed.fragment else "")
+
+
 @auth.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
@@ -421,24 +443,28 @@ def login():
         password = request.form.get("password", "")
         if not login_name or not password:
             flash("Email/tên đăng nhập và mật khẩu là bắt buộc.", "error")
-            return render_page("auth_login", login_name=login_name), 400
+            return render_page("auth_login", login_name=login_name, next_url=_safe_login_destination(request.form.get("next"))), 400
 
         try:
             account = authenticate_account(login_name, password)
         except Exception:
             current_app.logger.exception("Account login database operation failed")
             flash("Chưa thể đăng nhập lúc này. Vui lòng thử lại sau.", "error")
-            return render_page("auth_login", login_name=login_name), 503
+            return render_page("auth_login", login_name=login_name, next_url=_safe_login_destination(request.form.get("next"))), 503
 
         if account is None:
             flash("Thông tin đăng nhập không đúng hoặc tài khoản đã bị khóa.", "error")
-            return render_page("auth_login", login_name=login_name), 401
+            return render_page("auth_login", login_name=login_name, next_url=_safe_login_destination(request.form.get("next"))), 401
 
         _sign_in(account)
         flash("Đăng nhập thành công.", "success")
-        return _redirect_by_role(account["role"])
+        destination = _safe_login_destination(request.form.get("next"))
+        return redirect(destination) if destination else _redirect_by_role(account["role"])
 
-    return render_page("auth_login", login_name="")
+    requested_next = _safe_login_destination(request.args.get("next"))
+    if not requested_next:
+        requested_next = _safe_login_destination(request.referrer)
+    return render_page("auth_login", login_name="", next_url=requested_next)
 
 @auth.post("/logout")
 def logout():
@@ -2527,6 +2553,7 @@ def build_report(start: date, end: date) -> dict[str, Any]:
 
 # --- app/staff/routes.py ---
 staff = Blueprint("staff", __name__, url_prefix="/staff")
+support = Blueprint("support", __name__, url_prefix="/support")
 
 admin_bp = Blueprint("admin", __name__, url_prefix="/admin")
 
@@ -2620,6 +2647,10 @@ def _dashboard_context(role: str) -> dict[str, Any]:
     except Exception:
         current_app.logger.exception("Dashboard data failed")
         failed = True
+    if role == "employee" and session.get("staff_role") == "designer":
+        menu = [
+            {"title": "Quản lý mẫu thiết kế", "desc": "Tạo mới, chỉnh sửa và theo dõi trạng thái các mẫu thiết kế.", "url": url_for("staff.templates")},
+        ]
     if role == "admin":
         menu = [
             {"title": "Bảng giá", "desc": "Điều chỉnh giá theo mẫu.", "url": url_for("admin.prices")},
@@ -2628,6 +2659,142 @@ def _dashboard_context(role: str) -> dict[str, Any]:
             {"title": "Tra cứu khách hàng", "desc": "Tìm hồ sơ để hỗ trợ (chỉ xem).", "url": url_for("staff.customers")},
         ]
     return {"menu": menu, "order_counts": counts, "dashboard_failed": failed}
+
+
+# ---- customer support tickets --------------------------------------------
+TICKET_STATUS = {"Open": "Mới", "InProgress": "Đang xử lý", "Forwarded": "Đã chuyển tiếp", "Resolved": "Đã giải quyết", "Closed": "Đã đóng"}
+TICKET_FORWARD = {"": "Không chuyển", "Designer": "NV thiết kế", "OrderStaff": "NV xử lý đơn", "Admin": "Quản trị viên"}
+TICKET_TYPES = {
+    "Support": "Tư vấn / hỗ trợ",
+    "Complaint": "Khiếu nại",
+}
+
+
+def _ticket_messages(ticket_id: int) -> list[dict[str, Any]]:
+    with _cursor() as cursor:
+        rows = cursor.execute(
+            "SELECT messageID, senderType, senderID, message, createdAt "
+            "FROM SUPPORT_TICKET_MESSAGE WHERE ticketID = ? ORDER BY createdAt, messageID",
+            (ticket_id,),
+        ).fetchall()
+    return [{"id": r[0], "sender_type": r[1], "sender_id": r[2], "message": r[3], "created_at": r[4]} for r in rows]
+
+
+@support.get("/")
+@role_required("customer")
+def customer_tickets():
+    customer_id = session["profile_id"]
+    try:
+        with _cursor() as cursor:
+            rows = cursor.execute(
+                "SELECT ticketID, orderID, ticketType, content, priority, status, createdAt, resolution "
+                "FROM SUPPORT_TICKET WHERE customerID = ? ORDER BY createdAt DESC, ticketID DESC",
+                (customer_id,),
+            ).fetchall()
+        items = [{"id": r[0], "order_id": r[1], "type": TICKET_TYPES.get(r[2], r[2]),
+                  "content": r[3], "priority": r[4], "status": r[5], "created_at": r[6],
+                  "resolution": r[7]} for r in rows]
+    except Exception:
+        return _db_error("Customer ticket list failed")
+    return render_page("customer_tickets", items=items, statuses=TICKET_STATUS)
+
+
+@support.route("/new", methods=["GET", "POST"])
+@role_required("customer")
+def customer_ticket_new():
+    customer_id = session["profile_id"]
+    values = {"ticket_type": request.form.get("ticket_type", "Support"),
+              "order_id": request.form.get("order_id", ""),
+              "priority": request.form.get("priority", "Normal"),
+              "content": request.form.get("content", "").strip()}
+    try:
+        with _cursor() as cursor:
+            order_rows = cursor.execute(
+                "SELECT orderID FROM [ORDER] WHERE customerID = ? ORDER BY orderDate DESC, orderID DESC",
+                (customer_id,),
+            ).fetchall()
+        order_options = [int(r[0]) for r in order_rows]
+    except Exception:
+        return _db_error("Customer support form load failed")
+
+    if request.method == "POST":
+        errors = []
+        if values["ticket_type"] not in TICKET_TYPES:
+            errors.append("Vui lòng chọn loại yêu cầu hợp lệ.")
+        if values["priority"] not in {"Normal", "High"}:
+            errors.append("Mức độ ưu tiên không hợp lệ.")
+        if not values["content"] or len(values["content"]) > 2000:
+            errors.append("Nội dung cần từ 1 đến 2.000 ký tự.")
+        order_id = None
+        if values["order_id"]:
+            if not values["order_id"].isdigit() or int(values["order_id"]) not in order_options:
+                errors.append("Đơn hàng liên quan không hợp lệ.")
+            else:
+                order_id = int(values["order_id"])
+        if errors:
+            for error in errors:
+                flash(error, "error")
+            return render_page("customer_ticket_new", values=values, order_options=order_options,
+                               ticket_types=TICKET_TYPES), 400
+        try:
+            with _cursor(commit=True) as cursor:
+                row = cursor.execute(
+                    "INSERT INTO SUPPORT_TICKET (customerID, orderID, ticketType, content, priority, status, createdAt) "
+                    "OUTPUT INSERTED.ticketID VALUES (?, ?, ?, ?, ?, 'Open', SYSDATETIME())",
+                    (customer_id, order_id, values["ticket_type"], values["content"], values["priority"]),
+                ).fetchone()
+                ticket_id = int(row[0])
+        except Exception:
+            current_app.logger.exception("Customer ticket creation failed")
+            flash("Chưa thể gửi phiếu hỗ trợ. Vui lòng thử lại.", "error")
+            return render_page("customer_ticket_new", values=values, order_options=order_options,
+                               ticket_types=TICKET_TYPES), 503
+        flash(f"Đã gửi phiếu hỗ trợ #{ticket_id}.", "success")
+        return redirect(url_for("support.customer_ticket_detail", ticket_id=ticket_id))
+    return render_page("customer_ticket_new", values=values, order_options=order_options,
+                       ticket_types=TICKET_TYPES)
+
+
+@support.route("/<int:ticket_id>", methods=["GET", "POST"])
+@role_required("customer")
+def customer_ticket_detail(ticket_id: int):
+    customer_id = session["profile_id"]
+    try:
+        with _cursor() as cursor:
+            row = cursor.execute(
+                "SELECT ticketID, orderID, ticketType, content, priority, status, createdAt, resolution "
+                "FROM SUPPORT_TICKET WHERE ticketID = ? AND customerID = ?",
+                (ticket_id, customer_id),
+            ).fetchone()
+        if row is None:
+            abort(404)
+        if request.method == "POST":
+            message = request.form.get("message", "").strip()
+            if not message or len(message) > 2000:
+                flash("Tin nhắn cần từ 1 đến 2.000 ký tự.", "error")
+            elif row[5] == "Closed":
+                flash("Phiếu đã đóng. Vui lòng tạo phiếu mới nếu cần hỗ trợ thêm.", "error")
+            else:
+                with _cursor(commit=True) as cursor:
+                    cursor.execute(
+                        "INSERT INTO SUPPORT_TICKET_MESSAGE (ticketID, senderType, senderID, message, createdAt) "
+                        "VALUES (?, 'Customer', ?, ?, SYSDATETIME())",
+                        (ticket_id, customer_id, message),
+                    )
+                    if row[5] == "Resolved":
+                        cursor.execute("UPDATE SUPPORT_TICKET SET status = 'InProgress' WHERE ticketID = ?", (ticket_id,))
+                flash("Đã gửi phản hồi cho nhân viên CSKH.", "success")
+                return redirect(url_for("support.customer_ticket_detail", ticket_id=ticket_id))
+        item = {"id": row[0], "order_id": row[1], "type": TICKET_TYPES.get(row[2], row[2]),
+                "content": row[3], "priority": row[4], "status": row[5], "created_at": row[6],
+                "resolution": row[7]}
+        messages = _ticket_messages(ticket_id)
+    except HTTPException:
+        raise
+    except Exception:
+        current_app.logger.exception("Customer ticket detail failed")
+        return _db_error("Customer ticket detail failed")
+    return render_page("customer_ticket_detail", item=item, messages=messages, statuses=TICKET_STATUS)
 
 
 # ---- staff: orders ----
@@ -2717,9 +2884,6 @@ def customers():
 
 
 # ---- staff: support tickets ----
-TICKET_STATUS = {"Open": "Mới", "InProgress": "Đang xử lý", "Forwarded": "Đã chuyển tiếp", "Resolved": "Đã giải quyết", "Closed": "Đã đóng"}
-TICKET_FORWARD = {"": "Không chuyển", "Designer": "NV thiết kế", "OrderStaff": "NV xử lý đơn", "Admin": "Quản trị viên"}
-
 
 @staff.get("/tickets")
 @staff_required("tickets")
@@ -2736,7 +2900,32 @@ def tickets():
             ).fetchall()
     except Exception:
         return _db_error("Ticket list failed")
-    return render_page("staff_tickets", rows=rows, status=status, statuses=TICKET_STATUS, forwards=TICKET_FORWARD)
+    try:
+        tickets_with_messages = []
+        messages_by_ticket: dict[int, list[dict[str, Any]]] = {int(row[0]): [] for row in rows}
+        ticket_ids = list(messages_by_ticket)
+        if ticket_ids:
+            marks = ",".join("?" for _ in ticket_ids)
+            with _cursor() as cursor:
+                message_rows = cursor.execute(
+                    "SELECT ticketID, messageID, senderType, senderID, message, createdAt "
+                    f"FROM SUPPORT_TICKET_MESSAGE WHERE ticketID IN ({marks}) "
+                    "ORDER BY ticketID, createdAt, messageID", ticket_ids,
+                ).fetchall()
+            for message_row in message_rows:
+                messages_by_ticket[int(message_row[0])].append({
+                    "id": message_row[1], "sender_type": message_row[2], "sender_id": message_row[3],
+                    "message": message_row[4], "created_at": message_row[5],
+                })
+        for row in rows:
+            tickets_with_messages.append({"id": row[0], "name": row[1], "phone": row[2], "order_id": row[3],
+                "type": TICKET_TYPES.get(row[4], row[4]), "content": row[5], "priority": row[6],
+                "status": row[7], "forward": row[8] or "", "resolution": row[9], "created_at": row[10],
+                "messages": messages_by_ticket[int(row[0])]})
+    except Exception:
+        return _db_error("Ticket conversation lookup failed")
+    return render_page("staff_tickets", rows=tickets_with_messages, status=status,
+                       statuses=TICKET_STATUS, forwards=TICKET_FORWARD)
 
 
 @staff.post("/tickets/<int:ticket_id>")
@@ -2769,6 +2958,39 @@ def ticket_update(ticket_id: int):
         flash("Chưa thể cập nhật phiếu.", "error")
     else:
         flash(f"Đã cập nhật phiếu #{ticket_id}.", "success")
+    return redirect(url_for("staff.tickets"))
+
+
+@staff.post("/tickets/<int:ticket_id>/reply")
+@staff_required("tickets")
+def ticket_reply(ticket_id: int):
+    message = request.form.get("message", "").strip()
+    if not message or len(message) > 2000:
+        flash("Phản hồi cần từ 1 đến 2.000 ký tự.", "error")
+        return redirect(url_for("staff.tickets"))
+    try:
+        with _cursor(commit=True) as cursor:
+            row = cursor.execute("SELECT status FROM SUPPORT_TICKET WHERE ticketID = ?", (ticket_id,)).fetchone()
+            if row is None:
+                raise LookupError("Ticket not found")
+            if row[0] == "Closed":
+                flash("Phiếu đã đóng, không thể gửi thêm phản hồi.", "error")
+                return redirect(url_for("staff.tickets"))
+            cursor.execute(
+                "INSERT INTO SUPPORT_TICKET_MESSAGE (ticketID, senderType, senderID, message, createdAt) "
+                "VALUES (?, ?, ?, ?, SYSDATETIME())",
+                (ticket_id, "Admin" if session.get("role") == "admin" else "Employee",
+                 session["profile_id"], message),
+            )
+            if row[0] in ("Open", "Resolved"):
+                cursor.execute("UPDATE SUPPORT_TICKET SET status = 'InProgress' WHERE ticketID = ?", (ticket_id,))
+    except LookupError:
+        abort(404)
+    except Exception:
+        current_app.logger.exception("Staff ticket reply failed")
+        flash("Chưa thể gửi phản hồi.", "error")
+    else:
+        flash(f"Đã gửi phản hồi cho phiếu #{ticket_id}.", "success")
     return redirect(url_for("staff.tickets"))
 
 
@@ -3202,13 +3424,11 @@ def create_app() -> Flask:
     )
     app.jinja_env.filters["money"] = lambda value: "{:,.0f} ₫".format(value or 0)
     app.jinja_env.filters["dt"] = lambda value: value.strftime("%d/%m/%Y %H:%M") if hasattr(value, "strftime") else (value or "")
-    for blueprint in (auth, catalog, account_bp, designs, cart, orders, staff, admin_bp):
+    for blueprint in (auth, catalog, account_bp, designs, cart, orders, support, staff, admin_bp):
         app.register_blueprint(blueprint)
 
     @app.get("/")
     def index():
-        if session.get("role") == "customer":
-            return redirect(url_for("dashboard"))
         if session.get("role") == "employee":
             return redirect(url_for("auth.employee_home"))
         if session.get("role") == "admin":
