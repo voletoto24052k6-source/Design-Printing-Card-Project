@@ -1,4 +1,4 @@
-USE PrintCardDB;
+USE PRINTCARD;
 GO
 
 -- Doanh thu theo trạng thái đơn

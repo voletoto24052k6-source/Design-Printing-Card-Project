@@ -86,7 +86,7 @@ Không có quyền | PrintCard
   <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css', v='20261118e') }}">
   <link rel="icon" href="{{ url_for('static', filename='img/Logo.png') }}">
 </head>
-<body>
+<body class="role-{{ session.get('staff_role') or session.get('role', 'guest') }}">
 {% macro pager(endpoint, args, page_number, pages) %}{% if pages > 1 %}<nav class="pagination" aria-label="Phân trang">{% if page_number > 1 %}<a href="{{ url_for(endpoint, page=page_number-1, **args) }}">← Trang trước</a>{% endif %}<span>{{ page_number }} / {{ pages }}</span>{% if page_number < pages %}<a href="{{ url_for(endpoint, page=page_number+1, **args) }}">Trang sau →</a>{% endif %}</nav>{% endif %}{% endmacro %}
   <header class="site-header">
     <nav class="site-nav" aria-label="Điều hướng chính">
@@ -100,12 +100,15 @@ Không có quyền | PrintCard
             <a href="{{ url_for('orders.history') }}">Đơn hàng</a>
             <a href="{{ url_for('account.profile') }}">Hồ sơ</a>
           {% elif session.get('role') == 'employee' %}
-            <a href="{{ url_for('auth.employee_home') }}">Khu vực nhân viên</a>
+            <a href="{{ url_for('auth.employee_home') }}">Bàn làm việc</a>
+            {% if session.get('staff_role') == 'designer' %}<a href="{{ url_for('staff.templates') }}">Mẫu thiết kế</a>
+            {% elif session.get('staff_role') == 'orderstaff' %}<a href="{{ url_for('staff.order_list') }}">Đơn & thanh toán</a>
+            {% elif session.get('staff_role') == 'customercare' %}<a href="{{ url_for('staff.tickets') }}">Phiếu hỗ trợ</a><a href="{{ url_for('staff.customers') }}">Khách hàng</a><a href="{{ url_for('staff.order_list') }}">Tra đơn</a>{% endif %}
             <a href="{{ url_for('account.profile') }}">Hồ sơ</a>
           {% elif session.get('role') == 'admin' %}
             <a href="{{ url_for('auth.admin_home') }}">Quản trị</a>
             <a href="{{ url_for('admin.accounts') }}">Quản lý tài khoản</a>
-            <a href="{{ url_for('staff.templates', status='Pending') }}">Duyệt mẫu</a>
+            <a href="{{ url_for('staff.templates', status='Rejected') }}">Trạng thái mẫu</a>
             <a href="{{ url_for('admin.stats') }}">Thống kê</a>
             <a href="{{ url_for('account.profile') }}">Hồ sơ</a>
           {% endif %}
@@ -258,7 +261,7 @@ Không có quyền | PrintCard
   <label for="role">Loại tài khoản</label>
   <select id="role" name="role" required>
     <option value="customer" {% if values.role == 'customer' %}selected{% endif %}>Khách hàng</option>
-    <option value="employee" {% if values.role == 'employee' %}selected{% endif %}>Nhân viên</option>
+    <option value="designer" {% if values.role == 'designer' %}selected{% endif %}>Nhân viên thiết kế</option><option value="orderstaff" {% if values.role == 'orderstaff' %}selected{% endif %}>NV xử lý đơn & thanh toán</option><option value="customercare" {% if values.role == 'customercare' %}selected{% endif %}>NV chăm sóc khách hàng</option>
     <option value="admin" {% if values.role == 'admin' %}selected{% endif %}>Quản trị viên</option>
   </select>
   <label for="username">Tên đăng nhập</label><input id="username" name="username" minlength="3" maxlength="50" pattern="[A-Za-z0-9_.-]{3,50}" autocomplete="username" required value="{{ values.username }}">
@@ -282,7 +285,6 @@ Không có quyền | PrintCard
 {% if menu %}<div class="staff-menu">{% for m in menu %}<a class="dashboard-card" href="{{ m.url }}"><h2>{{ m.title }}</h2><p class="muted">{{ m.desc }}</p></a>{% endfor %}</div>{% endif %}
 <div class="dashboard-card">
   <p>Vai trò: <strong>{{ role_name }}</strong> · Email: {{ session.get('email') }}</p>
-  <p><a href="{{ url_for('account.profile') }}">Hồ sơ của tôi</a> · <a href="{{ url_for('account.password') }}">Đổi mật khẩu</a></p>
 </div>
 
 {% elif page == 'account_profile' %}
@@ -367,8 +369,11 @@ Không có quyền | PrintCard
 <label>Địa chỉ nhận hàng<textarea name="address" maxlength="300" required>{{ address }}</textarea></label>
 <label>Phương thức giao hàng<select name="shipping_option" required>{% for option in options %}<option value="{{ loop.index0 }}" data-fee="{{ option.fee|int }}">{{ option.method }} · {{ "{:,.0f}".format(option.fee) }} ₫</option>{% endfor %}</select></label>
 <input type="hidden" name="payment_method" value="{{ ONLINE_PAYMENT_METHOD }}">
+<fieldset><legend>Bạn muốn thanh toán</legend>
+<label><input type="radio" name="pay_plan" value="deposit" checked> Đặt cọc {{ DEPOSIT_PERCENT }}%</label>
+<label><input type="radio" name="pay_plan" value="full"> Toàn bộ đơn hàng</label></fieldset>
 <div class="notice"><strong>Thanh toán trực tuyến · {{ ONLINE_PAYMENT_METHOD }}</strong>
-<p class="muted">Cửa hàng không nhận tiền mặt/COD. Sau khi đặt hàng, bạn chuyển khoản trước <strong>{{ DEPOSIT_PERCENT }}%</strong> giá trị đơn làm tiền cọc; đơn chỉ được xử lý sau khi cửa hàng nhận được cọc. Thông tin chuyển khoản hiển thị ở trang chi tiết đơn.</p></div>
+<p class="muted">Cửa hàng không nhận tiền mặt/COD. Sau khi đặt hàng, bạn quét mã QR SePay để đặt cọc <strong>{{ DEPOSIT_PERCENT }}%</strong> hoặc trả toàn bộ. Số tiền và mã đơn được điền sẵn.</p></div>
 <button type="submit">Xác nhận đặt hàng</button>
 </form></section>
 <section class="dashboard-card"><h2>Tóm tắt</h2>{% for item in items %}<p>{{ item.template_name }} × {{ item.quantity }} <span class="muted">{{ "{:,.0f}".format(item.total) }} ₫</span></p>{% endfor %}<p class="price">Tạm tính: {{ "{:,.0f}".format(subtotal) }} ₫</p>
@@ -407,12 +412,22 @@ Không có quyền | PrintCard
 {% if line.design_score %}<p class="muted">Đánh giá: thiết kế {{ line.design_score }}/5 · chất lượng in {{ line.quality_score }}/5</p>{% elif item.state == 'Delivered' %}<form class="review-form" method="post" action="{{ url_for('orders.review', order_id=item.id, detail_id=line.detail_id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><label>Thiết kế<select name="design" required><option value="">Chọn điểm</option>{% for score in range(1,6) %}<option value="{{ score }}">{{ score }} / 5</option>{% endfor %}</select></label><label>Chất lượng in<select name="quality" required><option value="">Chọn điểm</option>{% for score in range(1,6) %}<option value="{{ score }}">{{ score }} / 5</option>{% endfor %}</select></label><button type="submit">Gửi đánh giá</button></form>{% endif %}</div>{% endfor %}<p>Tạm tính: {{ "{:,.0f}".format(item.subtotal) }} ₫</p><p>Giao hàng: {{ item.shipping_method }} — {{ "{:,.0f}".format(item.shipping_fee) }} ₫</p><p class="price">Tổng thanh toán: {{ "{:,.0f}".format(item.total) }} ₫</p>{% set dep = deposit_amount(item.total) %}
 <p>{{ item.payment_method }} · <strong>{{ PAYMENT_LABELS.get(item.payment_state, item.payment_state or '—') }}</strong></p>
 <p>Tiền cọc {{ DEPOSIT_PERCENT }}%: <strong>{{ "{:,.0f}".format(dep) }} ₫</strong> · Còn lại: {{ "{:,.0f}".format((item.total or 0) - dep) }} ₫</p>
-{% if item.payment_state == 'Pending' and item.state != 'Cancelled' %}
-<div class="notice"><h3>Chuyển khoản tiền cọc</h3>
-{% if BANK_INFO.account_no %}<p>Ngân hàng: <strong>{{ BANK_INFO.bank }}</strong></p><p>Số tài khoản: <strong>{{ BANK_INFO.account_no }}</strong></p><p>Chủ tài khoản: <strong>{{ BANK_INFO.account_name }}</strong></p>{% else %}<p class="muted">Cửa hàng sẽ liên hệ gửi thông tin tài khoản nhận chuyển khoản.</p>{% endif %}
-{% set qr = bank_qr_url() %}{% if qr %}<p><img src="{{ qr }}" alt="Mã QR ngân hàng của cửa hàng" style="max-width:260px;width:100%;border-radius:12px;background:#fff;padding:8px"></p>{% endif %}
-<p>Số tiền: <strong>{{ "{:,.0f}".format(dep) }} ₫</strong></p><p>Nội dung chuyển khoản (bắt buộc ghi đúng): <strong>DH{{ item.id }}</strong></p>
-<p class="muted">Mã QR của cửa hàng không tự điền sẵn thông tin, vui lòng nhập đúng số tiền và nội dung ở trên. Sau khi chuyển khoản, nhân viên sẽ đối chiếu và xác nhận đơn trong giờ làm việc.</p></div>
+{% set total = (item.total or 0)|int %}{% set paid = item.paid|int %}{% set rest = total - paid %}
+<p>Đã trả: <strong>{{ paid|money }}</strong>. Còn phải trả: <strong>{{ (rest if rest > 0 else 0)|money }}</strong></p>
+{% if paid > 0 and rest > 0 and item.payment_state == 'Paid' %}<p class="notice" role="status"><strong>Xác nhận thanh toán thành công:</strong> cửa hàng đã nhận {{ paid|money }}.</p>
+{% endif %}{% if rest > 0 and item.state != 'Cancelled' and item.payment_state != 'Refunded' %}
+{% set full = paid > 0 or request.args.get('pay') == 'full' %}
+{% set amount = rest if full else dep|int %}
+<div class="notice">
+{% if paid == 0 %}<p class="action-row"><a class="button {{ 'secondary' if full }}" href="?pay=deposit">Cọc {{ DEPOSIT_PERCENT }}%</a><a class="button {{ 'secondary' if not full }}" href="?pay=full">Thanh toán toàn bộ</a></p>{% endif %}
+<h3>Quét mã để trả {{ amount|money }}</h3>
+{% set qr = sepay_qr(item.id, amount) %}
+{% if qr %}<p><img src="{{ qr }}" alt="Mã QR SePay đơn DH{{ item.id }}" style="max-width:260px;width:100%;background:#fff;padding:8px"></p>
+<p>{{ BANK_INFO.bank }}, {{ BANK_INFO.account_no }}, {{ BANK_INFO.account_name }}</p><p>Nội dung: <strong>DH{{ item.id }}</strong></p>
+<p class="muted" role="status">Trang tự cập nhật khi SePay xác nhận đã nhận tiền.</p>
+<script>setInterval(function(){fetch("{{ url_for('orders.payment_status', order_id=item.id) }}").then(function(r){return r.json()}).then(function(d){if(d.paid!=={{ paid }})location.reload()}).catch(function(){})},5000)</script>
+{% else %}<p>Cửa hàng chưa cấu hình tài khoản nhận tiền. Vui lòng liên hệ qua Zalo.</p>{% endif %}</div>
+{% elif rest <= 0 %}<p class="notice">Đơn hàng đã được thanh toán đủ.</p>
 {% endif %}<p>Địa chỉ: {{ item.address }}</p></section>
 <section class="dashboard-card"><h2>Lịch sử trạng thái</h2><ol>{% for entry in item.history %}<li>{{ entry.state }} · {{ entry.time }}</li>{% endfor %}</ol></section></div>
 
@@ -420,11 +435,6 @@ Không có quyền | PrintCard
 <section class="page-heading"><p class="eyebrow">TÀI KHOẢN KHÁCH HÀNG</p><h1>Xin chào, {{ customer_name }}</h1></section>
 <div class="dashboard-card">
   <p>Đang đăng nhập bằng {{ customer_email }}.</p>
-  <p><a href="{{ url_for('account.profile') }}">Quản lý hồ sơ</a></p>
-  <p><a href="{{ url_for('account.password') }}">Đổi mật khẩu</a></p>
-  <p><a href="{{ url_for('designs.mine') }}">Xem thiết kế đã lưu</a></p>
-  <p><a href="{{ url_for('orders.history') }}">Theo dõi đơn hàng</a></p>
-  <p><a href="{{ url_for('catalog.index') }}">Duyệt mẫu thiết kế</a></p>
 </div>
 
 {% elif page == 'staff_orders' %}
@@ -449,7 +459,7 @@ Không có quyền | PrintCard
 <p><strong>{{ line.design_name }}</strong> · {{ line.product_name }}{% if line.size %} · {{ line.size }}{% endif %} × {{ line.quantity }} — {{ line.total|money }}</p>
 {% if line.has_custom_image %}<p><a href="{{ url_for('static', filename=line.image, v=line.image_version) }}" download="thiet-ke-{{ line.design_id }}.png">Tải ảnh thiết kế của khách</a> <span class="muted">(bản xem trước PNG, cần kiểm tra lại trước khi in)</span></p>{% else %}<p class="muted">Khách chưa có ảnh thiết kế đã lưu; đang hiển thị ảnh mẫu.</p>{% endif %}</div>{% endfor %}
 <p>Tạm tính: {{ item.subtotal|money }}</p><p>Giao hàng: {{ item.shipping_method or '—' }} — {{ item.shipping_fee|money }}</p><p class="price">Tổng thanh toán: {{ (item.total if item.total is not none else item.subtotal)|money }}</p>
-{% set _t = item.total if item.total is not none else item.subtotal %}<p>Tiền cọc {{ DEPOSIT_PERCENT }}%: <strong>{{ deposit_amount(_t)|money }}</strong> · Còn lại: {{ (_t - deposit_amount(_t))|money }}</p>
+{% set _t = item.total if item.total is not none else item.subtotal %}<p>Tiền cọc {{ DEPOSIT_PERCENT }}%: <strong>{{ deposit_amount(_t)|money }}</strong> · Còn lại: {{ (_t - deposit_amount(_t))|money }}</p><p>Khách đã trả: <strong>{{ item.paid|money }}</strong>{% if item.paid >= _t %} (đủ){% endif %}</p>
 </section>
 <section class="dashboard-card"><h2>Khách hàng</h2>
 <p><strong>{{ item.customer }}</strong></p><p>{{ item.phone or '—' }} · {{ item.email }}</p>{% set zl = zalo_link(item.phone) %}{% if zl %}<p><a class="button secondary" href="{{ zl }}" target="_blank" rel="noopener">Nhắn Zalo cho khách</a></p>{% endif %}<p>Địa chỉ nhận: {{ item.address }}</p>
@@ -457,10 +467,22 @@ Không có quyền | PrintCard
 {% if can_manage %}{% if order_next %}<div class="action-row">{% for s in order_next %}<form method="post" action="{{ url_for('staff.order_set_state', order_id=item.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="new_state" value="{{ s }}"><button type="submit" {% if s == 'Processing' and item.payment_state != 'Paid' %}disabled title="Cần xác nhận đã nhận cọc trước"{% endif %} {% if s != 'Cancelled' %}{% else %}class="secondary" onclick="return confirm('Hủy đơn #{{ item.id }}?')"{% endif %}>{% if s == 'Cancelled' %}Hủy đơn{% else %}→ {{ ORDER_STATE_LABELS[s] }}{% endif %}</button></form>{% endfor %}</div>{% else %}<p class="muted">Đơn đã ở trạng thái cuối.</p>{% endif %}{% else %}<p class="muted">Tài khoản của bạn chỉ có quyền xem đơn hàng.</p>{% endif %}
 <h2>Thanh toán</h2>
 <p>{{ item.payment_method or '—' }} · <span class="badge pay-{{ (item.payment_state or '')|lower }}">{{ PAYMENT_LABELS.get(item.payment_state, item.payment_state or '—') }}</span>{% if item.payment_time %} · {{ item.payment_time|dt }}{% endif %}</p>
-{% if can_manage and payment_next %}<div class="action-row">{% for s in payment_next %}<form method="post" action="{{ url_for('staff.order_set_payment', order_id=item.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="new_state" value="{{ s }}"><button class="{% if s != 'Paid' %}secondary{% endif %}" type="submit"{% if s == 'Paid' %} onclick="return confirm('Xác nhận đã nhận đủ {{ "{:,.0f}".format(deposit_amount(item.total if item.total is not none else item.subtotal)) }} ₫ tiền cọc cho đơn #{{ item.id }}?')"{% elif s == 'Failed' %} onclick="return confirm('Đánh dấu KHÔNG nhận được tiền cọc của đơn #{{ item.id }}?')"{% elif s == 'Refunded' %} onclick="return confirm('Xác nhận đã hoàn tiền cho đơn #{{ item.id }}?')"{% endif %}>{% if s == 'Paid' %}Xác nhận đã nhận cọc{% elif s == 'Failed' %}Không nhận được cọc{% elif s == 'Refunded' %}Đã hoàn tiền{% else %}{{ PAYMENT_LABELS[s] }}{% endif %}</button></form>{% endfor %}</div>{% endif %}
-{% if item.payment_state != 'Paid' and item.state != 'Cancelled' %}<div class="notice"><p>Đối chiếu sao kê ngân hàng của cửa hàng: nội dung <strong>DH{{ item.id }}</strong>, số tiền tối thiểu <strong>{{ deposit_amount(item.total if item.total is not none else item.subtotal)|money }}</strong>. Chỉ bấm “Xác nhận đã nhận cọc” khi đã thấy tiền vào tài khoản; sau đó mới chuyển đơn sang xử lý.</p></div>{% endif %}
+{% if can_manage and payment_next %}<div class="action-row">{% for s in payment_next %}<form method="post" action="{{ url_for('staff.order_set_payment', order_id=item.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="new_state" value="{{ s }}"><button class="{% if s != 'Paid' %}secondary{% endif %}" type="submit"{% if s == 'Paid' %} onclick="return confirm('Xác nhận đã nhận đủ {{ "{:,.0f}".format(deposit_amount(item.total if item.total is not none else item.subtotal)) }} ₫ tiền cọc cho đơn #{{ item.id }}?')"{% elif s == 'Failed' %} onclick="return confirm('Đánh dấu KHÔNG nhận được tiền cọc của đơn #{{ item.id }}?')"{% elif s == 'Refunded' %} onclick="return confirm('Xác nhận đã hoàn tiền cho đơn #{{ item.id }}?')"{% endif %}>{% if s == 'Paid' %}Xác nhận đã nhận tiền{% elif s == 'Failed' %}Không nhận được cọc{% elif s == 'Refunded' %}Đã hoàn tiền{% else %}{{ PAYMENT_LABELS[s] }}{% endif %}</button></form>{% endfor %}</div>{% endif %}
+{% if item.payment_state != 'Paid' and item.state != 'Cancelled' %}<div class="notice"><p>Đối chiếu sao kê ngân hàng của cửa hàng: nội dung <strong>DH{{ item.id }}</strong>, số tiền tối thiểu <strong>{{ deposit_amount(item.total if item.total is not none else item.subtotal)|money }}</strong>. Chỉ bấm “Xác nhận đã nhận tiền” khi đã thấy tiền vào tài khoản; sau đó mới chuyển đơn sang xử lý.</p></div>{% endif %}
 <h2>Lịch sử xử lý</h2><ol>{% for h in item.history %}<li>{{ ORDER_STATE_LABELS.get(h.state, h.state) }} · {{ h.time|dt }}{% if h.employee %} · {{ h.employee }}{% endif %}</li>{% endfor %}</ol>
 </section></div>
+
+{% elif page == 'staff_tickets' %}
+<section class="page-heading"><h1>Phiếu hỗ trợ khách hàng</h1></section>
+<p class="action-row"><a href="{{ url_for('staff.tickets') }}">Tất cả</a>{% for k, v in statuses.items() %}<a href="{{ url_for('staff.tickets', status=k) }}">{{ v }}</a>{% endfor %}</p>
+{% for t in rows %}<article class="dashboard-card ticket prio-{{ t[6]|lower }}">
+<h2>#{{ t[0] }} {{ t[1] }}</h2><p class="muted">{{ t[4] }}, ưu tiên {{ t[6] }}, {{ t[10]|dt }}, SĐT {{ t[2] or 'chưa có' }}{% if t[3] %}, <a href="{{ url_for('staff.order_detail', order_id=t[3]) }}">đơn #{{ t[3] }}</a>{% endif %}</p>
+<p>{{ t[5] }}</p>{% if t[9] %}<p class="muted">Kết quả: {{ t[9] }}</p>{% endif %}
+<form method="post" action="{{ url_for('staff.ticket_update', ticket_id=t[0]) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<label>Trạng thái<select name="status">{% for k, v in statuses.items() %}<option value="{{ k }}" {% if t[7] == k %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+<label>Chuyển đến<select name="forward">{% for k, v in forwards.items() %}<option value="{{ k }}" {% if (t[8] or '') == k %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+<label>Ghi chú / kết quả<textarea name="note" maxlength="500"></textarea></label><button type="submit">Lưu phiếu</button></form></article>
+{% else %}<div class="empty-state"><h2>Không có phiếu nào</h2></div>{% endfor %}
 
 {% elif page == 'staff_customers' %}
 <section class="page-heading"><p class="eyebrow">KHU VỰC NHÂN VIÊN</p><h1>Tra cứu khách hàng</h1><p class="muted">Chỉ xem thông tin cần thiết để hỗ trợ; không thay đổi hồ sơ khách hàng.</p></section>
@@ -479,7 +501,7 @@ Không có quyền | PrintCard
 <form class="filters filters-3" method="get" action="{{ url_for('staff.templates') }}">
   <label>Tìm mẫu<input name="q" type="search" maxlength="100" value="{{ q }}" placeholder="Tên hoặc mô tả"></label>
   <label>Sản phẩm<select name="product"><option value="">Tất cả</option>{% for p in products %}<option value="{{ p.id }}" {% if product_id == p.id %}selected{% endif %}>{{ p.name }}</option>{% endfor %}</select></label>
-  <label>Duyệt<select name="status"><option value="">Tất cả</option>{% for k, v in APPROVAL_LABELS.items() %}<option value="{{ k }}" {% if status == k %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+  <label>Trạng thái<select name="status"><option value="">Tất cả</option>{% for k, v in APPROVAL_LABELS.items() %}<option value="{{ k }}" {% if status == k %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
   <button type="submit">Lọc</button>
 </form>
 <p class="muted">{{ total }} mẫu{% if pages > 1 %} · Trang {{ page_number }} / {{ pages }}{% endif %} · <a class="button" href="{{ url_for('staff.template_new') }}">Tạo mẫu mới</a></p>
@@ -488,8 +510,8 @@ Không có quyền | PrintCard
 <div class="template-card-body"><p class="eyebrow">{{ t.product_name }} · <span class="badge ap-{{ t.approval|lower }}">{{ APPROVAL_LABELS.get(t.approval, t.approval) }}</span></p>
 <h2>#{{ t.id }} {{ t.name }}</h2><p class="price">{{ t.price|money }}</p>
 <div class="action-row"><a class="button secondary" href="{{ url_for('staff.template_edit', template_id=t.id) }}">Sửa</a>
-<form method="post" action="{{ url_for('staff.template_delete', template_id=t.id) }}" onsubmit="return confirm('Xóa mẫu này?')"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="secondary" type="submit">Xóa</button></form></div>
-{% if is_admin and t.approval != 'Approved' %}<form class="action-row" method="post" action="{{ url_for('admin.template_review', template_id=t.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button name="decision" value="approve" type="submit">Duyệt</button>{% if t.approval == 'Pending' %}<button class="secondary" name="decision" value="reject" type="submit">Từ chối</button>{% endif %}</form>{% elif is_admin %}<form class="action-row" method="post" action="{{ url_for('admin.template_review', template_id=t.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="secondary" name="decision" value="reject" type="submit">Ẩn khỏi khách</button></form>{% endif %}
+<form method="post" action="{{ url_for('staff.template_delete', template_id=t.id) }}" onsubmit="return confirm('Ngừng sử dụng mẫu này?')"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="secondary" type="submit">Ngừng dùng</button></form></div>
+{% if t.approval != 'Approved' %}<form class="action-row" method="post" action="{{ url_for('staff.template_review', template_id=t.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button name="decision" value="approve" type="submit">Duyệt</button>{% if t.approval == 'Pending' %}<button class="secondary" name="decision" value="reject" type="submit">Từ chối</button>{% endif %}</form>{% elif is_admin %}<form class="action-row" method="post" action="{{ url_for('staff.template_review', template_id=t.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="secondary" name="decision" value="reject" type="submit">Ẩn khỏi khách</button></form>{% endif %}
 </div></article>{% endfor %}</div>{{ pager(pager_endpoint, args, page_number, pages) }}
 {% else %}<div class="empty-state"><h2>Chưa có mẫu phù hợp</h2></div>{% endif %}
 
@@ -525,7 +547,7 @@ Không có quyền | PrintCard
 <section class="page-heading"><p class="eyebrow">QUẢN TRỊ</p><h1>Quản lý tài khoản</h1></section>
 <form class="filters filters-3" method="get" action="{{ url_for('admin.accounts') }}">
   <label>Tìm tài khoản<input name="q" type="search" maxlength="100" value="{{ q }}" placeholder="Tên đăng nhập, email, họ tên"></label>
-  <label>Vai trò<select name="role"><option value="">Tất cả</option>{% for r, label in [('Customer','Khách hàng'),('Employee','Nhân viên'),('Admin','Quản trị viên')] %}<option value="{{ r }}" {% if role == r %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+  <label>Vai trò<select name="role"><option value="">Tất cả</option>{% for r, label in [('Customer','Khách hàng'),('Designer','NV thiết kế'),('OrderStaff','NV xử lý đơn'),('CustomerCare','NV CSKH'),('Admin','Quản trị viên')] %}<option value="{{ r }}" {% if role == r %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
   <label>Trạng thái<select name="status"><option value="">Tất cả</option><option value="active" {% if status == 'active' %}selected{% endif %}>Hoạt động</option><option value="locked" {% if status == 'locked' %}selected{% endif %}>Đã khóa</option></select></label>
   <button type="submit">Lọc</button>
 </form>
@@ -541,11 +563,11 @@ Không có quyền | PrintCard
 {% elif page == 'admin_account_form' %}
 <p><a href="{{ url_for('admin.accounts') }}">← Danh sách tài khoản</a></p>
 <section class="page-heading"><p class="eyebrow">QUẢN TRỊ</p><h1>{% if account %}Sửa tài khoản {{ account.username }}{% else %}Tạo tài khoản{% endif %}</h1></section>
-{% set role_key = (account.role|lower) if account else values.role %}
+{% set role_key = ('employee' if account.role in ('Designer','OrderStaff','CustomerCare') else account.role|lower) if account else values.role %}
 <form class="profile-form" method="post" action="{% if account %}{{ url_for('admin.account_edit', account_id=account.id) }}{% else %}{{ url_for('admin.account_new') }}{% endif %}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   {% if account %}<label>Email<input value="{{ account.email }}" readonly></label>{% else %}
-  <label>Vai trò<select name="role"><option value="employee" {% if values.role == 'employee' %}selected{% endif %}>Nhân viên</option><option value="admin" {% if values.role == 'admin' %}selected{% endif %}>Quản trị viên</option><option value="customer" {% if values.role == 'customer' %}selected{% endif %}>Khách hàng</option></select></label>
+  <label>Vai trò<select name="role"><option value="designer" {% if values.role == 'designer' %}selected{% endif %}>Nhân viên thiết kế</option><option value="orderstaff" {% if values.role == 'orderstaff' %}selected{% endif %}>NV xử lý đơn & thanh toán</option><option value="customercare" {% if values.role == 'customercare' %}selected{% endif %}>NV chăm sóc khách hàng</option><option value="admin" {% if values.role == 'admin' %}selected{% endif %}>Quản trị viên</option><option value="customer" {% if values.role == 'customer' %}selected{% endif %}>Khách hàng</option></select></label>
   <label>Tên đăng nhập<input name="username" minlength="3" maxlength="50" pattern="[A-Za-z0-9_.-]{3,50}" required value="{{ values.username }}"></label>
   <label>Email<input name="email" type="email" maxlength="100" required value="{{ values.email }}"></label>{% endif %}
   <label>Họ và tên<input name="full_name" maxlength="100" required value="{{ values.full_name }}"></label>

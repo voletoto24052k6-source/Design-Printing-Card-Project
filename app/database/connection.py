@@ -30,7 +30,7 @@ def get_connection() -> Any:
         ) from exc
 
     server = os.getenv("DB_SERVER", "").strip()
-    database = os.getenv("DB_NAME", "PrintCardDB").strip()
+    database = os.getenv("DB_NAME", "PRINTCARD").strip()
     trusted = os.getenv("DB_TRUSTED_CONNECTION", "false").strip().lower() in {
         "1", "true", "yes", "on"
     }

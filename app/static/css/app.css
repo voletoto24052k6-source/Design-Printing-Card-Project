@@ -328,3 +328,9 @@ img,svg,canvas{max-width:100%}
 @keyframes zalo-pulse{0%{box-shadow:0 8px 24px rgba(0,104,255,.55),0 0 0 0 rgba(0,104,255,.45)}70%{box-shadow:0 8px 24px rgba(0,104,255,.55),0 0 0 16px rgba(0,104,255,0)}100%{box-shadow:0 8px 24px rgba(0,104,255,.55),0 0 0 0 rgba(0,104,255,0)}}
 @media(max-width:600px){.zalo-float{right:.8rem;bottom:.8rem;width:56px;height:56px;font-size:.88rem}}
 @media(prefers-reduced-motion:reduce){.zalo-float{animation:none}}
+/* Màu nhận diện theo vai trò */
+body.role-designer{--gold:#c7a6f2;--gold-hi:#dcc6ff;--gold-dark:#a584d6;--wine:#34224d}
+body.role-orderstaff{--gold:#86c9a4;--gold-hi:#aee3c5;--gold-dark:#62a782;--wine:#163b2b}
+body.role-customercare{--gold:#8dbfe8;--gold-hi:#b7d9f5;--gold-dark:#6a9fca;--wine:#17334b}
+[class*="role-"] .staff-menu .dashboard-card{border-top:3px solid var(--gold)}
+.ticket{margin-bottom:16px}.ticket.prio-high{border-left:4px solid #e0705c}

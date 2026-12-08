@@ -24,7 +24,7 @@ from datetime import date, datetime, timedelta
 from flask import Flask
 from flask_wtf.csrf import CSRFProtect
 import secrets
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlencode
 import unicodedata
 from contextlib import contextmanager
 from flask import g
@@ -56,7 +56,7 @@ def get_connection() -> Any:
         ) from exc
 
     server = os.getenv("DB_SERVER", "").strip()
-    database = os.getenv("DB_NAME", "PrintCardDB").strip()
+    database = os.getenv("DB_NAME", "PRINTCARD").strip()
     trusted = os.getenv("DB_TRUSTED_CONNECTION", "false").strip().lower() in {
         "1", "true", "yes", "on"
     }
@@ -137,7 +137,9 @@ def role_required(*allowed_roles: str) -> Callable[[F], F]:
 # --- app/auth/service.py ---
 _LEGACY_SHA256 = re.compile(r"^[0-9a-fA-F]{64}$")
 
-_VALID_ROLES = {"customer": "Customer", "employee": "Employee", "admin": "Admin"}
+STAFF_ROLES = {"designer": "Designer", "orderstaff": "OrderStaff", "customercare": "CustomerCare"}
+STAFF_NAMES = {"designer": "Nhân viên thiết kế", "orderstaff": "Nhân viên xử lý đơn & thanh toán", "customercare": "Nhân viên chăm sóc khách hàng"}
+_VALID_ROLES = {**STAFF_ROLES, "customer": "Customer", "admin": "Admin"}
 
 def _password_matches(password: str, stored_password: str) -> tuple[bool, bool]:
     """Return (matches, needs_upgrade), supporting the SQL seed's plain passwords."""
@@ -186,11 +188,11 @@ def create_account(
                     "VALUES (?, ?, ?, ?)",
                     (account_id, full_name, phone, address),
                 )
-            elif canonical_role == "Employee":
+            elif canonical_role in STAFF_ROLES.values():
                 cursor.execute(
-                    "INSERT INTO EMPLOYEE (accountID, fullName, phone, address, position) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    (account_id, full_name, phone, address, position),
+                    "INSERT INTO EMPLOYEE (accountID, role, fullName, phone, address, position) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (account_id, canonical_role, full_name, phone, address, position or STAFF_NAMES[role.lower()]),
                 )
             else:
                 cursor.execute(
@@ -231,6 +233,9 @@ def authenticate_account(login_name: str, password: str) -> dict[str, Any] | Non
 
             canonical_role = str(row[4]).strip()
             role = canonical_role.lower()
+            staff_role = role if role in STAFF_ROLES else ""
+            if staff_role:
+                role = "employee"
             profile_ids = {"customer": row[7], "employee": row[8], "admin": row[9]}
             if role not in profile_ids or profile_ids[role] is None:
                 return None
@@ -253,6 +258,7 @@ def authenticate_account(login_name: str, password: str) -> dict[str, Any] | Non
                 "email": row[2],
                 "full_name": row[6] or row[1],
                 "role": role,
+                "staff_role": staff_role,
             }
         except Exception:
             connection.rollback()
@@ -302,6 +308,7 @@ def _form_value(name: str) -> str:
 def _registration_code_is_valid(role: str, code: str) -> bool:
     if role == "customer":
         return True
+    role = "employee" if role in STAFF_ROLES else role
     required_code = current_app.config.get(f"{role.upper()}_REGISTRATION_CODE", "")
     return bool(required_code) and hmac.compare_digest(code.encode("utf-8"), required_code.encode("utf-8"))
 
@@ -314,6 +321,7 @@ def _sign_in(account: dict) -> None:
     session["email"] = account["email"]
     session["full_name"] = account["full_name"]
     session["role"] = account["role"]
+    session["staff_role"] = account.get("staff_role", "")
     # Preserve the customer keys used by existing customer-only modules.
     if account["role"] == "customer":
         session["customer_email"] = account["email"]
@@ -339,7 +347,7 @@ def register():
         registration_code = request.form.get("registration_code", "")
         errors: list[str] = []
 
-        if values["role"] not in _ROLE_NAMES:
+        if values["role"] not in {"customer", "admin", *STAFF_ROLES}:
             errors.append("Vai trò đăng ký không hợp lệ.")
         if not _USERNAME.fullmatch(values["username"]):
             errors.append("Tên đăng nhập cần 3–50 ký tự: chữ không dấu, số, dấu chấm, gạch dưới hoặc gạch ngang.")
@@ -349,9 +357,9 @@ def register():
             errors.append("Email không hợp lệ hoặc vượt quá 100 ký tự.")
         if len(values["phone"]) > 15:
             errors.append("Số điện thoại tối đa 15 ký tự.")
-        if values["role"] == "employee" and not values["phone"]:
+        if values["role"] in STAFF_ROLES and not values["phone"]:
             errors.append("Số điện thoại là bắt buộc với tài khoản nhân viên.")
-        address_limit = 255 if values["role"] == "employee" else 300
+        address_limit = 255 if values["role"] in STAFF_ROLES else 300
         if len(values["address"]) > address_limit:
             errors.append(f"Địa chỉ tối đa {address_limit} ký tự.")
         if len(values["position"]) > 50:
@@ -361,7 +369,7 @@ def register():
             errors.append(password_error)
         if password != confirmation:
             errors.append("Mật khẩu xác nhận không khớp.")
-        if values["role"] in {"employee", "admin"} and not _registration_code_is_valid(values["role"], registration_code):
+        if values["role"] != "customer" and not _registration_code_is_valid(values["role"], registration_code):
             errors.append("Mã đăng ký nội bộ không hợp lệ hoặc chưa được cấu hình.")
 
         if errors:
@@ -453,7 +461,7 @@ def me():
 @auth.get("/employee")
 @role_required("employee")
 def employee_home():
-    return render_page("role_dashboard", role_name=_ROLE_NAMES["employee"], **_dashboard_context("employee"))
+    return render_page("role_dashboard", role_name=STAFF_NAMES.get(session.get("staff_role"), "Nhân viên"), **_dashboard_context("employee"))
 
 @auth.get("/admin")
 @role_required("admin")
@@ -501,7 +509,7 @@ def _preview_image_version(preview_image: str | None) -> int:
 
 def _base_filters(category_name: str | None, search: str) -> tuple[str, list[Any]]:
     product_key = "LOWER(LTRIM(RTRIM(p.productName)))"
-    clauses = [f"{product_key} IN (?, ?, ?)", "t.approvalState = 'Approved'"]
+    clauses = [f"{product_key} IN (?, ?, ?)", "t.isActive = 1"]
     params: list[Any] = list(_NORMALIZED_PRODUCT_NAMES)
     if category_name:
         clauses.append(f"{product_key} = ?")
@@ -611,7 +619,7 @@ def get_template(template_id: int) -> dict[str, Any] | None:
                 "t.basePrice, t.info, p.productID, p.productName "
                 "FROM TEMPLATE AS t "
                 "JOIN PRODUCT_TYPE AS p ON p.productID = t.productID "
-                "WHERE t.designID = ? AND t.approvalState = 'Approved' "
+                "WHERE t.designID = ? AND t.isActive = 1 "
                 "AND LOWER(LTRIM(RTRIM(p.productName))) IN (?, ?, ?)",
                 (template_id, *_NORMALIZED_PRODUCT_NAMES),
             ).fetchone()
@@ -1239,13 +1247,20 @@ class CheckoutError(ValueError):
     pass
 
 # Chính sách thanh toán: chỉ thanh toán trực tuyến (chuyển khoản), cọc trước 40%, không nhận tiền mặt/COD.
-ONLINE_PAYMENT_METHOD = "Chuyển khoản ngân hàng"
+ONLINE_PAYMENT_METHOD = "SePay (QR chuyển khoản)"
 DEPOSIT_PERCENT = 40
 DEPOSIT_RATE = Decimal(DEPOSIT_PERCENT) / Decimal(100)
 
 def deposit_amount(total: Any) -> Decimal:
     """Tiền cọc = 40% tổng đơn (đã gồm phí giao hàng), làm tròn về đồng."""
     return (Decimal(str(total or 0)) * DEPOSIT_RATE).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+
+def sepay_qr(order_id: int, amount: Any) -> str | None:
+    bank = bank_info()
+    if not bank["bank"] or not bank["account_no"]:
+        return None
+    return "https://qr.sepay.vn/img?" + urlencode(
+        {"acc": bank["account_no"], "bank": bank["bank"], "amount": int(amount), "des": f"DH{order_id}"})
 
 def bank_info() -> dict[str, str]:
     """Thông tin nhận chuyển khoản, cấu hình trong .env (BANK_NAME, BANK_ACCOUNT_NO, BANK_ACCOUNT_NAME)."""
@@ -1477,7 +1492,7 @@ def get_order(customer_id: int, order_id: int) -> dict[str, Any] | None:
         try:
             header = cursor.execute(
                 "SELECT o.orderID, o.orderDate, o.state, o.address, o.basePrice, "
-                "s.method, s.fee, p.method, p.state, p.total "
+                "s.method, s.fee, p.method, p.state, p.total, p.paidAmount "
                 "FROM [ORDER] AS o "
                 "LEFT JOIN SHIPMENT AS s ON s.orderID = o.orderID "
                 "LEFT JOIN PAYMENT AS p ON p.orderID = o.orderID "
@@ -1507,7 +1522,7 @@ def get_order(customer_id: int, order_id: int) -> dict[str, Any] | None:
                 "id": header[0], "date": header[1], "state": header[2],
                 "address": header[3], "subtotal": header[4],
                 "shipping_method": header[5], "shipping_fee": header[6],
-                "payment_method": header[7], "payment_state": header[8], "total": header[9],
+                "payment_method": header[7], "payment_state": header[8], "total": header[9], "paid": header[10] or 0,
                 "details": [{"detail_id": r[0], "quantity": r[1], "unit_price": r[2],
                              "total": r[3], "design_name": r[4], "product_name": r[5],
                              "design_score": r[6], "quality_score": r[7],
@@ -1605,6 +1620,70 @@ def review(order_id: int, detail_id: int):
         abort(404)
     flash("Đã lưu đánh giá.", "success")
     return redirect(url_for("orders.detail", order_id=order_id))
+
+# --- SePay ---
+def record_sepay_payment(tx_id: int, order_id: int, amount: Decimal) -> None:
+    """Ghi nhận một giao dịch đúng một lần và cộng dồn số tiền đã trả."""
+    with _cursor(commit=True) as cursor:
+        payment = cursor.execute(
+            "SELECT total, paidAmount, state FROM PAYMENT WITH (UPDLOCK, ROWLOCK) WHERE orderID = ?",
+            (order_id,),
+        ).fetchone()
+        if payment is None or cursor.execute(
+            "SELECT 1 FROM SEPAY_TRANSACTION WITH (UPDLOCK, HOLDLOCK) WHERE sepayID = ?", (tx_id,)
+        ).fetchone():
+            return
+        cursor.execute(
+            "INSERT INTO SEPAY_TRANSACTION (sepayID, orderID, amount) VALUES (?, ?, ?)",
+            (tx_id, order_id, amount),
+        )
+        paid = Decimal(str(payment[1])) + amount
+        state = str(payment[2]).strip()
+        order = cursor.execute("SELECT state FROM [ORDER] WHERE orderID = ?", (order_id,)).fetchone()
+        if state in ("Pending", "Failed") and str(order[0]).strip() != "Cancelled" and paid >= deposit_amount(payment[0]):
+            state = "Paid"
+        cursor.execute(
+            "UPDATE PAYMENT SET paidAmount = ?, state = ?, time = SYSDATETIME() WHERE orderID = ?",
+            (paid, state, order_id),
+        )
+
+
+@orders.post("/sepay-webhook")
+def sepay_webhook():
+    key = os.getenv("SEPAY_API_KEY", "").strip()
+    sent = request.headers.get("Authorization", "")
+    if not key or not hmac.compare_digest(sent.encode(), f"Apikey {key}".encode()):
+        current_app.logger.warning("SePay webhook: sai hoặc thiếu API Key")
+        return jsonify(success=False), 401
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(success=False), 400
+    match = re.search(r"DH(\d{1,9})", f"{data.get('code') or ''} {data.get('content') or ''}", re.IGNORECASE)
+    ours = str(data.get("accountNumber", "")) == bank_info()["account_no"]
+    if data.get("transferType") != "in" or not match or not ours:
+        current_app.logger.warning(
+            "SePay webhook bị bỏ qua: loại=%s, tìm thấy mã đơn=%s, đúng tài khoản=%s",
+            data.get("transferType"), bool(match), ours)
+        return jsonify(success=True)  # giao dịch không thuộc đơn hàng nào
+    try:
+        tx_id, amount = int(data["id"]), Decimal(str(data["transferAmount"]))
+        if amount <= 0:
+            raise ValueError("amount")
+        record_sepay_payment(tx_id, int(match.group(1)), amount)
+    except Exception:
+        current_app.logger.exception("SePay webhook failed")
+        return jsonify(success=False), 500
+    return jsonify(success=True)
+
+
+@orders.get("/<int:order_id>/payment-status")
+@role_required("customer")
+def payment_status(order_id: int):
+    item = get_order(session["profile_id"], order_id)
+    if item is None:
+        abort(404)
+    return jsonify(paid=int(item["paid"]))
+
 
 # --- app/cart/routes.py ---
 cart = Blueprint("cart", __name__, url_prefix="/cart")
@@ -1741,8 +1820,8 @@ def checkout():
                 address=address, subtotal=subtotal,
             ), 503
         session.pop("cart", None)
-        flash("Đặt hàng thành công. Vui lòng chuyển khoản tiền cọc 40% để cửa hàng bắt đầu xử lý đơn.", "success")
-        return redirect(url_for("orders.detail", order_id=order_id))
+        flash("Đặt hàng thành công. Quét mã QR SePay để thanh toán.", "success")
+        return redirect(url_for("orders.detail", order_id=order_id, pay=request.form.get("pay_plan")))
 
     return render_page(
         "cart_checkout", items=items, options=options, address=address,
@@ -1769,7 +1848,7 @@ ORDER_TRANSITIONS = {
 }
 
 PAYMENT_LABELS = {
-    "Pending": "Chờ nhận cọc 40%", "Paid": "Đã nhận cọc 40%",
+    "Pending": "Chờ thanh toán", "Paid": "Đã nhận thanh toán",
     "Failed": "Thất bại", "Refunded": "Đã hoàn tiền",
 }
 
@@ -1780,7 +1859,7 @@ PAYMENT_TRANSITIONS = {
     "Refunded": (),
 }
 
-APPROVAL_LABELS = {"Pending": "Chờ duyệt", "Approved": "Đã duyệt", "Rejected": "Từ chối / ẩn"}
+APPROVAL_LABELS = {"Approved": "Đang sử dụng", "Rejected": "Ngừng sử dụng"}
 
 STAFF_PAGE_SIZE = 20
 
@@ -1818,29 +1897,20 @@ def _nfc(text: str | None) -> str:
     return unicodedata.normalize("NFC", text or "").casefold()
 
 
-def capabilities_for(role: str, position: str | None) -> frozenset[str]:
-    """Which staff areas a signed-in account may use (see the report's tables 3-6).
-
-    The EMPLOYEE.position text acts as the employee type: design staff manage
-    templates, customer-care staff look things up read-only, and every other
-    position (in ấn, giao hàng, kho, xử lý đơn...) processes orders and payments.
-    """
+def capabilities_for(role: str, staff_role: str) -> frozenset[str]:
     if role == "admin":
         return frozenset({"orders_view", "orders_manage", "templates", "customers"})
-    text = _nfc(position)
-    if "thiết kế" in text:
-        return frozenset({"templates"})
-    if "chăm sóc" in text:
-        return frozenset({"orders_view", "customers"})
-    return frozenset({"orders_view", "orders_manage"})
+    return frozenset({
+        "designer": {"templates"},
+        "orderstaff": {"orders_view", "orders_manage"},
+        "customercare": {"orders_view", "customers", "tickets"},
+    }.get(staff_role, set()))
 
 
-def employee_position(employee_id: int) -> str:
+def employee_role(employee_id: int) -> str:
     with _cursor() as cursor:
-        row = cursor.execute(
-            "SELECT position FROM EMPLOYEE WHERE employeeID = ?", (employee_id,)
-        ).fetchone()
-    return (row[0] or "") if row else ""
+        row = cursor.execute("SELECT role FROM EMPLOYEE WHERE employeeID = ?", (employee_id,)).fetchone()
+    return str(row[0]).lower() if row else ""
 
 
 def _like(text: str) -> str:
@@ -1907,7 +1977,7 @@ def get_staff_order(order_id: int) -> dict[str, Any] | None:
         header = cursor.execute(
             "SELECT o.orderID, o.orderDate, o.state, o.address, o.basePrice, "
             "c.customerID, c.fullName, c.phone, a.email, s.method, s.fee, "
-            "p.method, p.state, p.time, p.total "
+            "p.method, p.state, p.time, p.total, p.paidAmount "
             "FROM [ORDER] AS o "
             "JOIN CUSTOMER AS c ON c.customerID = o.customerID "
             "JOIN ACCOUNT AS a ON a.accountID = c.accountID "
@@ -1954,7 +2024,7 @@ def get_staff_order(order_id: int) -> dict[str, Any] | None:
         "subtotal": header[4], "customer_id": header[5], "customer": header[6],
         "phone": header[7], "email": header[8], "shipping_method": header[9],
         "shipping_fee": header[10] or 0, "payment_method": header[11],
-        "payment_state": header[12], "payment_time": header[13], "total": header[14],
+        "payment_state": header[12], "payment_time": header[13], "total": header[14], "paid": header[15] or 0,
         "details": lines,
         "history": [{"state": r[0], "time": r[1], "employee": r[2]} for r in history],
     }
@@ -1979,8 +2049,8 @@ def update_order_state(order_id: int, new_state: str, employee_id: int | None) -
                 raise StaffError("Chưa nhận được tiền cọc 40% nên chưa thể chuyển đơn sang xử lý.")
         cursor.execute("UPDATE [ORDER] SET state = ? WHERE orderID = ?", (new_state, order_id))
         cursor.execute(
-            "INSERT INTO ORDER_STATUS_HISTORY (orderID, newState, employeeID) VALUES (?, ?, ?)",
-            (order_id, new_state, employee_id),
+            "INSERT INTO ORDER_STATUS_HISTORY (orderID, newState, employeeID, employeeRole) VALUES (?, ?, ?, ?)",
+            (order_id, new_state, employee_id, "OrderStaff" if employee_id else None),
         )
 
 
@@ -2003,8 +2073,10 @@ def update_payment_state(order_id: int, new_state: str) -> None:
             raise StaffError("Đơn đã hủy nên không thể ghi nhận đã thanh toán.")
         if new_state == "Paid":
             cursor.execute(
-                "UPDATE PAYMENT SET state = 'Paid', time = SYSDATETIME() WHERE orderID = ?",
-                (order_id,),
+                "UPDATE PAYMENT SET state = 'Paid', time = SYSDATETIME(), "
+                "paidAmount = CASE WHEN paidAmount < ROUND(total * ? / 100.0, 0) "
+                "THEN ROUND(total * ? / 100.0, 0) ELSE paidAmount END WHERE orderID = ?",
+                (DEPOSIT_PERCENT, DEPOSIT_PERCENT, order_id),
             )
         else:
             cursor.execute("UPDATE PAYMENT SET state = ? WHERE orderID = ?", (new_state, order_id))
@@ -2064,8 +2136,8 @@ def _template_filters(status: str, product_id: int | None, q: str) -> tuple[str,
     clauses: list[str] = []
     params: list[Any] = []
     if status in APPROVAL_LABELS:
-        clauses.append("t.approvalState = ?")
-        params.append(status)
+        clauses.append("t.isActive = ?")
+        params.append(1 if status == "Approved" else 0)
     if product_id:
         clauses.append("t.productID = ?")
         params.append(product_id)
@@ -2090,7 +2162,7 @@ def list_staff_templates(status: str, product_id: int | None, q: str, page: int)
     with _cursor() as cursor:
         rows = cursor.execute(
             "SELECT t.designID, t.designName, t.imageUrl, t.basePrice, t.info, "
-            f"t.approvalState, p.productName {_TEMPLATE_FROM}{where} "
+            f"CASE WHEN t.isActive = 1 THEN 'Approved' ELSE 'Rejected' END, p.productName {_TEMPLATE_FROM}{where} "
             "ORDER BY t.designID DESC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
             params,
         ).fetchall()
@@ -2108,7 +2180,7 @@ def list_staff_templates(status: str, product_id: int | None, q: str, page: int)
 def count_pending_templates() -> int:
     with _cursor() as cursor:
         return int(cursor.execute(
-            "SELECT COUNT(*) FROM TEMPLATE WHERE approvalState = 'Pending'"
+            "SELECT COUNT(*) FROM TEMPLATE WHERE isActive = 0"
         ).fetchone()[0])
 
 
@@ -2116,7 +2188,7 @@ def get_staff_template(template_id: int) -> dict[str, Any] | None:
     with _cursor() as cursor:
         r = cursor.execute(
             "SELECT t.designID, t.designName, t.imageUrl, t.content, t.basePrice, t.info, "
-            "t.productID, t.approvalState "
+            "t.productID, CASE WHEN t.isActive = 1 THEN 'Approved' ELSE 'Rejected' END "
             "FROM TEMPLATE AS t WHERE t.designID = ?",
             (template_id,),
         ).fetchone()
@@ -2144,44 +2216,37 @@ def save_template(
     with _cursor(commit=True) as cursor:
         if template_id is None:
             row = cursor.execute(
-                "INSERT INTO TEMPLATE (designName, imageUrl, content, basePrice, info, productID, approvalState) "
-                "OUTPUT INSERTED.designID VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (name, image_url, payload, price, info or None, product_id, approval),
+                "INSERT INTO TEMPLATE (designName, imageUrl, content, basePrice, info, productID, isActive, designerID, designerRole) "
+                "OUTPUT INSERTED.designID VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (name, image_url, payload, price, info or None, product_id, int(approval == "Approved"),
+                 *((session["profile_id"], "Designer") if session.get("staff_role") == "designer" else (None, None))),
             ).fetchone()
             return int(row[0])
         cursor.execute(
             "UPDATE TEMPLATE SET designName = ?, imageUrl = ?, content = ?, basePrice = ?, "
-            "info = ?, productID = ?, approvalState = ? WHERE designID = ?",
-            (name, image_url, payload, price, info or None, product_id, approval, template_id),
+            "info = ?, productID = ?, isActive = ? WHERE designID = ?",
+            (name, image_url, payload, price, info or None, product_id, int(approval == "Approved"), template_id),
         )
         if cursor.rowcount != 1:
             raise LookupError("Template not found")
         return template_id
 
 
-def delete_template(template_id: int) -> None:
+def set_template_active(template_id: int, active: bool) -> None:
     with _cursor(commit=True) as cursor:
-        used = cursor.execute(
-            "SELECT COUNT(*) FROM CUSTOM_DESIGN WHERE templateID = ?", (template_id,)
-        ).fetchone()[0]
-        if used:
-            raise StaffError(
-                "Mẫu đã được khách hàng dùng để thiết kế nên không thể xóa. "
-                "Hãy chuyển sang “Từ chối / ẩn” để ngừng hiển thị."
-            )
-        cursor.execute("DELETE FROM TEMPLATE WHERE designID = ?", (template_id,))
+        cursor.execute("UPDATE TEMPLATE SET isActive = ? WHERE designID = ?", (int(active), template_id))
         if cursor.rowcount != 1:
             raise LookupError("Template not found")
+
+
+def delete_template(template_id: int) -> None:
+    set_template_active(template_id, False)
 
 
 def review_template(template_id: int, decision: str) -> None:
-    state = {"approve": "Approved", "reject": "Rejected"}.get(decision)
-    if state is None:
-        raise StaffError("Quyết định duyệt không hợp lệ.")
-    with _cursor(commit=True) as cursor:
-        cursor.execute("UPDATE TEMPLATE SET approvalState = ? WHERE designID = ?", (state, template_id))
-        if cursor.rowcount != 1:
-            raise LookupError("Template not found")
+    if decision not in ("approve", "reject"):
+        raise StaffError("Thao tác không hợp lệ.")
+    set_template_active(template_id, decision == "approve")
 
 
 def update_template_price(template_id: int, price: int) -> None:
@@ -2235,7 +2300,7 @@ _ACCOUNT_FROM = (
 def _account_filters(role: str, status: str, q: str) -> tuple[str, list[Any]]:
     clauses: list[str] = []
     params: list[Any] = []
-    if role in {"Customer", "Employee", "Admin"}:
+    if role in {"Customer", "Admin", *STAFF_ROLES.values()}:
         clauses.append("a.role = ?")
         params.append(role)
     if status == "active":
@@ -2305,7 +2370,7 @@ def update_account(
                 "UPDATE CUSTOMER SET fullName = ?, phone = ?, address = ? WHERE accountID = ?",
                 (full_name, phone, address, account_id),
             )
-        elif role == "Employee":
+        elif role in STAFF_ROLES.values():
             cursor.execute(
                 "UPDATE EMPLOYEE SET fullName = ?, phone = ?, address = ?, position = ? WHERE accountID = ?",
                 (full_name, phone, address, position, account_id),
@@ -2352,7 +2417,7 @@ def delete_account(account_id: int, actor_account_id: int) -> None:
             if used:
                 raise blocked
             cursor.execute("DELETE FROM CUSTOMER WHERE accountID = ?", (account_id,))
-        elif role == "Employee":
+        elif role in STAFF_ROLES.values():
             used = cursor.execute(
                 "SELECT COUNT(*) FROM ORDER_STATUS_HISTORY AS h "
                 "JOIN EMPLOYEE AS e ON e.employeeID = h.employeeID WHERE e.accountID = ?",
@@ -2382,7 +2447,7 @@ def build_report(start: date, end: date) -> dict[str, Any]:
     upper = datetime.combine(end + timedelta(days=1), datetime.min.time())
     window = (lower, upper)
     order_value = "CASE WHEN o.state <> 'Cancelled' THEN COALESCE(p.total, o.basePrice) ELSE 0 END"
-    paid_value = "CASE WHEN p.state = 'Paid' THEN p.total ELSE 0 END"
+    paid_value = "CASE WHEN p.state = 'Paid' THEN p.paidAmount ELSE 0 END"
     order_from = "FROM [ORDER] AS o LEFT JOIN PAYMENT AS p ON p.orderID = o.orderID "
     in_range = "o.orderDate >= ? AND o.orderDate < ?"
     with _cursor() as cursor:
@@ -2477,7 +2542,7 @@ _STANDARD_POSITIONS = (
 def _staff_caps() -> frozenset[str]:
     if "staff_caps" not in g:
         role = session.get("role", "")
-        position = employee_position(session["profile_id"]) if role == "employee" else ""
+        position = employee_role(session["profile_id"]) if role == "employee" else ""
         g.staff_caps = capabilities_for(role, position)
     return g.staff_caps
 
@@ -2545,32 +2610,23 @@ def _db_error(message: str):
 
 
 def _dashboard_context(role: str) -> dict[str, Any]:
+    """Dashboard data. Cards only cover pages that the top navigation does not link to."""
     menu: list[dict[str, str]] = []
     counts: dict[str, int] = {}
-    pending_templates = 0
     failed = False
     try:
-        caps = _staff_caps()
-        if "orders_view" in caps:
+        if "orders_view" in _staff_caps():
             counts = order_state_counts()
-        if role == "admin":
-            pending_templates = count_pending_templates()
     except Exception:
         current_app.logger.exception("Dashboard data failed")
-        caps, failed = frozenset(), True
-    if "orders_view" in caps:
-        menu.append({"title": "Đơn hàng", "desc": "Tiếp nhận, kiểm tra và theo dõi đơn.", "url": url_for("staff.order_list")})
-    if "templates" in caps:
-        menu.append({"title": "Quản lý mẫu", "desc": "Tạo, sửa, xóa mẫu thiết kế.", "url": url_for("staff.templates")})
-    if "customers" in caps:
-        menu.append({"title": "Tra cứu khách hàng", "desc": "Tìm hồ sơ để hỗ trợ (chỉ xem).", "url": url_for("staff.customers")})
+        failed = True
     if role == "admin":
         menu = [
-            {"title": "Tài khoản", "desc": "Tạo, sửa, khóa, xóa; phân loại nhân viên.", "url": url_for("admin.accounts")},
-            {"title": "Duyệt mẫu", "desc": f"{pending_templates} mẫu đang chờ duyệt.", "url": url_for("staff.templates", status="Pending")},
             {"title": "Bảng giá", "desc": "Điều chỉnh giá theo mẫu.", "url": url_for("admin.prices")},
-            {"title": "Thống kê", "desc": "Doanh thu, đơn hàng, khách mới, hiệu suất.", "url": url_for("admin.stats")},
-        ] + menu
+            {"title": "Đơn hàng", "desc": "Tiếp nhận, kiểm tra và theo dõi đơn.", "url": url_for("staff.order_list")},
+            {"title": "Quản lý mẫu", "desc": "Tạo, sửa, xóa mẫu thiết kế.", "url": url_for("staff.templates")},
+            {"title": "Tra cứu khách hàng", "desc": "Tìm hồ sơ để hỗ trợ (chỉ xem).", "url": url_for("staff.customers")},
+        ]
     return {"menu": menu, "order_counts": counts, "dashboard_failed": failed}
 
 
@@ -2660,6 +2716,62 @@ def customers():
     )
 
 
+# ---- staff: support tickets ----
+TICKET_STATUS = {"Open": "Mới", "InProgress": "Đang xử lý", "Forwarded": "Đã chuyển tiếp", "Resolved": "Đã giải quyết", "Closed": "Đã đóng"}
+TICKET_FORWARD = {"": "Không chuyển", "Designer": "NV thiết kế", "OrderStaff": "NV xử lý đơn", "Admin": "Quản trị viên"}
+
+
+@staff.get("/tickets")
+@staff_required("tickets")
+def tickets():
+    status = _arg("status")
+    status = status if status in TICKET_STATUS else ""
+    try:
+        with _cursor() as cursor:
+            rows = cursor.execute(
+                "SELECT TOP (100) t.ticketID, c.fullName, c.phone, t.orderID, t.ticketType, t.content, "
+                "t.priority, t.status, t.forwardedTo, t.resolution, t.createdAt "
+                "FROM SUPPORT_TICKET AS t JOIN CUSTOMER AS c ON c.customerID = t.customerID "
+                "WHERE (? = '' OR t.status = ?) ORDER BY t.createdAt DESC", (status, status),
+            ).fetchall()
+    except Exception:
+        return _db_error("Ticket list failed")
+    return render_page("staff_tickets", rows=rows, status=status, statuses=TICKET_STATUS, forwards=TICKET_FORWARD)
+
+
+@staff.post("/tickets/<int:ticket_id>")
+@staff_required("tickets")
+def ticket_update(ticket_id: int):
+    status = request.form.get("status", "")
+    forward = request.form.get("forward", "")
+    note = request.form.get("note", "").strip()[:500]
+    if status not in TICKET_STATUS or forward not in TICKET_FORWARD or (status == "Forwarded" and not forward):
+        flash("Chọn trạng thái hợp lệ (chuyển tiếp thì phải chọn nơi nhận).", "error")
+        return redirect(url_for("staff.tickets"))
+    try:
+        with _cursor(commit=True) as cursor:
+            cursor.execute(
+                "UPDATE SUPPORT_TICKET SET status = ?, forwardedTo = ?, resolution = COALESCE(?, resolution), "
+                "handlerID = ?, handlerRole = 'CustomerCare', "
+                "closedAt = CASE WHEN ? = 'Closed' THEN SYSDATETIME() ELSE NULL END WHERE ticketID = ?",
+                (status, forward or None, note or None, session["profile_id"], status, ticket_id),
+            )
+            if cursor.rowcount != 1:
+                raise LookupError("Ticket not found")
+            cursor.execute(
+                "INSERT INTO SUPPORT_TICKET_LOG (ticketID, newStatus, note, employeeID) VALUES (?, ?, ?, ?)",
+                (ticket_id, status, note or None, session["profile_id"]),
+            )
+    except LookupError:
+        abort(404)
+    except Exception:
+        current_app.logger.exception("Ticket update failed")
+        flash("Chưa thể cập nhật phiếu.", "error")
+    else:
+        flash(f"Đã cập nhật phiếu #{ticket_id}.", "success")
+    return redirect(url_for("staff.tickets"))
+
+
 # ---- staff: templates ----
 def _template_values(source: Any) -> dict[str, str]:
     return {
@@ -2737,9 +2849,9 @@ def _template_form(template_id: int | None):
         else:
             content.pop(key, None)
     if existing is None:
-        approval = "Approved" if is_admin else "Pending"
+        approval = "Approved"
     else:
-        approval = existing["approval"] if is_admin else "Pending"
+        approval = existing["approval"]
     try:
         saved_id = save_template(
             template_id, name=values["name"], product_id=int(values["product_id"]),
@@ -2807,13 +2919,13 @@ def template_delete(template_id: int):
         current_app.logger.exception("Template delete failed")
         flash("Chưa thể xóa mẫu. Vui lòng thử lại.", "error")
     else:
-        flash("Đã xóa mẫu.", "success")
+        flash("Đã ngừng sử dụng mẫu.", "success")
     return redirect(url_for("staff.templates"))
 
 
 # ---- admin: template review ----
-@admin_bp.post("/templates/<int:template_id>/review")
-@role_required("admin")
+@staff.post("/templates/<int:template_id>/review")
+@staff_required("templates")
 def template_review(template_id: int):
     try:
         review_template(template_id, request.form.get("decision", ""))
@@ -2826,7 +2938,7 @@ def template_review(template_id: int):
         flash("Chưa thể lưu quyết định duyệt. Vui lòng thử lại.", "error")
     else:
         flash("Đã lưu quyết định duyệt mẫu.", "success")
-    return redirect(url_for("staff.templates", status="Pending"))
+    return redirect(url_for("staff.templates", status="Rejected"))
 
 
 # ---- admin: prices ----
@@ -2872,7 +2984,7 @@ def price_update(template_id: int):
 @role_required("admin")
 def accounts():
     role, status, q = _arg("role"), _arg("status"), _arg("q")
-    if role not in {"Customer", "Employee", "Admin"}:
+    if role not in {"Customer", "Admin", *STAFF_ROLES.values()}:
         role = ""
     if status not in {"active", "locked"}:
         status = ""
@@ -2924,7 +3036,7 @@ def account_new():
             values[key] = request.form.get(key, "") if key == "password" else request.form.get(key, "").strip()
         values["role"] = values["role"].lower()
         values["email"] = values["email"].lower()
-        errors = _account_errors(values, values["role"], creating=True)
+        errors = _account_errors(values, "employee" if values["role"] in STAFF_ROLES else values["role"], creating=True)
         if values["role"] not in _VALID_ROLES:
             errors.append("Vai trò không hợp lệ.")
         if errors:
@@ -2962,6 +3074,7 @@ def account_edit(account_id: int):
     if account is None:
         abort(404)
     role = account["role"].lower()
+    role = "employee" if role in STAFF_ROLES else role
     values = {
         "full_name": account["full_name"], "phone": account["phone"], "address": account["address"],
         "position": account["position"], "password": "",
@@ -3079,11 +3192,12 @@ def create_app() -> Flask:
         ADMIN_REGISTRATION_CODE=os.getenv("ADMIN_REGISTRATION_CODE", "").strip(),
     )
     csrf.init_app(app)
+    csrf.exempt(sepay_webhook)  # SePay xác thực bằng API Key
     app.jinja_env.globals.update(
         ORDER_STATE_LABELS=ORDER_STATE_LABELS, PAYMENT_LABELS=PAYMENT_LABELS,
         APPROVAL_LABELS=APPROVAL_LABELS, ORDER_STATES=ORDER_STATES,
         deposit_amount=deposit_amount, DEPOSIT_PERCENT=DEPOSIT_PERCENT,
-        ONLINE_PAYMENT_METHOD=ONLINE_PAYMENT_METHOD, BANK_INFO=bank_info(), bank_qr_url=bank_qr_url,
+        ONLINE_PAYMENT_METHOD=ONLINE_PAYMENT_METHOD, sepay_qr=sepay_qr, BANK_INFO=bank_info(), bank_qr_url=bank_qr_url,
         CONTACT=contact_info(), zalo_link=zalo_link,
     )
     app.jinja_env.filters["money"] = lambda value: "{:,.0f} ₫".format(value or 0)

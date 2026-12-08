@@ -1,8 +1,9 @@
-IF DB_ID(N'PrintCardDB') IS NULL
-    CREATE DATABASE PrintCardDB
+-- Tạo lại CSDL từ đầu (cấu trúc đã thay đổi: tách nhân viên thành 3 vai trò)
+IF DB_ID(N'PRINTCARD') IS NULL
+    CREATE DATABASE PRINTCARD
 GO
 
-USE PrintCardDB;
+USE PRINTCARD;
 GO
 
 CREATE TABLE PRODUCT_TYPE (
@@ -20,7 +21,13 @@ CREATE TABLE TEMPLATE (
     basePrice    DECIMAL(18,0) NOT NULL CONSTRAINT DF_TEMPLATE_price DEFAULT 0,
     info         NVARCHAR(500) NULL,
     productID    INT NOT NULL,
+    isActive     BIT           NOT NULL CONSTRAINT DF_TEMPLATE_isActive DEFAULT 1,  -- 0 = ngừng sử dụng (xóa mềm)
+    designerID   INT           NULL,          -- nhân viên thiết kế tạo/quản lí mẫu
+    designerRole VARCHAR(20)   NULL,          -- luôn là 'Designer' khi có designerID
     CONSTRAINT CK_TEMPLATE_price   CHECK (basePrice >= 0),
+    CONSTRAINT CK_TEMPLATE_designer CHECK (
+        (designerID IS NULL AND designerRole IS NULL) OR
+        (designerID IS NOT NULL AND designerRole = 'Designer')),
     CONSTRAINT CK_TEMPLATE_content CHECK (content IS NULL OR ISJSON(content) = 1),
     CONSTRAINT FK_TEMPLATE_PRODUCT_TYPE FOREIGN KEY (productID)
         REFERENCES PRODUCT_TYPE(productID)
@@ -33,10 +40,10 @@ CREATE TABLE ACCOUNT (
     username   VARCHAR(50)   NOT NULL CONSTRAINT UQ_ACCOUNT_username UNIQUE,
     [password] VARCHAR(255)  NOT NULL,      -- lưu mật khẩu đã băm (hash)
     email      VARCHAR(100)  NOT NULL CONSTRAINT UQ_ACCOUNT_email UNIQUE,
-    role       VARCHAR(20)   NOT NULL,      -- Admin / Employee / Customer
+    role       VARCHAR(20)   NOT NULL,      -- Admin / Designer / OrderStaff / CustomerCare / Customer
     isActive   BIT           NOT NULL CONSTRAINT DF_ACCOUNT_isActive DEFAULT 1,   -- 0 = khóa tài khoản
     createdAt  DATETIME2(0)  NOT NULL CONSTRAINT DF_ACCOUNT_createdAt DEFAULT SYSDATETIME(),
-    CONSTRAINT CK_ACCOUNT_role  CHECK (role IN ('Admin','Employee','Customer')),
+    CONSTRAINT CK_ACCOUNT_role  CHECK (role IN ('Admin','Designer','OrderStaff','CustomerCare','Customer')),
     CONSTRAINT CK_ACCOUNT_email CHECK (email LIKE '%_@_%._%'),
     CONSTRAINT UQ_ACCOUNT_id_role UNIQUE (accountID, role)
 );
@@ -58,16 +65,22 @@ GO
 CREATE TABLE EMPLOYEE (
     employeeID INT IDENTITY(1,1) CONSTRAINT PK_EMPLOYEE PRIMARY KEY,
     accountID  INT           NOT NULL CONSTRAINT UQ_EMPLOYEE_account UNIQUE,
-    role       VARCHAR(20)   NOT NULL CONSTRAINT DF_EMPLOYEE_role DEFAULT 'Employee',
+    role       VARCHAR(20)   NOT NULL,      -- Designer: NV thiết kế | OrderStaff: NV xử lí đơn & thanh toán | CustomerCare: NV chăm sóc khách hàng
     fullName   NVARCHAR(100) NOT NULL,
     phone      VARCHAR(15)   NOT NULL,
     address    NVARCHAR(255) NULL,
     position   NVARCHAR(50)  NULL,
     hireDate   DATE          NULL,
-    CONSTRAINT CK_EMPLOYEE_role CHECK (role = 'Employee'),
+    CONSTRAINT CK_EMPLOYEE_role CHECK (role IN ('Designer','OrderStaff','CustomerCare')),
+    CONSTRAINT UQ_EMPLOYEE_id_role UNIQUE (employeeID, role),
     CONSTRAINT FK_EMPLOYEE_ACCOUNT FOREIGN KEY (accountID, role)
         REFERENCES ACCOUNT(accountID, role)
 );
+GO
+
+-- Mẫu thiết kế chỉ do nhân viên thiết kế (Designer) tạo/quản lí
+ALTER TABLE TEMPLATE ADD CONSTRAINT FK_TEMPLATE_DESIGNER FOREIGN KEY (designerID, designerRole)
+    REFERENCES EMPLOYEE(employeeID, role);
 GO
 
 CREATE TABLE ADMIN (
@@ -116,12 +129,16 @@ CREATE TABLE ORDER_STATUS_HISTORY (
     orderID      INT          NOT NULL,
     newState     VARCHAR(20)  NOT NULL,
     changedTime  DATETIME2(0) NOT NULL CONSTRAINT DF_HISTORY_time DEFAULT SYSDATETIME(),
-    employeeID   INT          NULL,
+    employeeID   INT          NULL,           -- NULL = hệ thống / khách hàng tự thao tác
+    employeeRole VARCHAR(20)  NULL,           -- luôn là 'OrderStaff' khi có employeeID
+    CONSTRAINT CK_HISTORY_role CHECK (
+        (employeeID IS NULL AND employeeRole IS NULL) OR
+        (employeeID IS NOT NULL AND employeeRole = 'OrderStaff')),
     CONSTRAINT CK_HISTORY_state CHECK (newState IN ('Pending','Processing','Shipping','Delivered','Cancelled')),
     CONSTRAINT FK_HISTORY_ORDER FOREIGN KEY (orderID)
         REFERENCES [ORDER](orderID) ON DELETE CASCADE,
-    CONSTRAINT FK_HISTORY_EMPLOYEE FOREIGN KEY (employeeID)
-        REFERENCES EMPLOYEE(employeeID)
+    CONSTRAINT FK_HISTORY_EMPLOYEE FOREIGN KEY (employeeID, employeeRole)
+        REFERENCES EMPLOYEE(employeeID, role)
 );
 GO
 
@@ -179,6 +196,50 @@ CREATE TABLE REVIEW (
 );
 GO
 
+-- Phiếu yêu cầu hỗ trợ / phản hồi / khiếu nại (nhân viên chăm sóc khách hàng xử lí)
+CREATE TABLE SUPPORT_TICKET (
+    ticketID     INT IDENTITY(1,1) CONSTRAINT PK_SUPPORT_TICKET PRIMARY KEY,
+    customerID   INT           NOT NULL,
+    orderID      INT           NULL,          -- đơn hàng liên quan (nếu có)
+    ticketType   VARCHAR(20)   NOT NULL,      -- Support / Complaint / Feedback
+    content      NVARCHAR(1000) NOT NULL,
+    priority     VARCHAR(10)   NOT NULL CONSTRAINT DF_TICKET_priority DEFAULT 'Normal',
+    status       VARCHAR(20)   NOT NULL CONSTRAINT DF_TICKET_status DEFAULT 'Open',
+    forwardedTo  VARCHAR(20)   NULL,          -- phiếu chuyển xử lí: Designer / OrderStaff / Admin
+    resolution   NVARCHAR(1000) NULL,         -- kết quả hỗ trợ
+    createdAt    DATETIME2(0)  NOT NULL CONSTRAINT DF_TICKET_createdAt DEFAULT SYSDATETIME(),
+    closedAt     DATETIME2(0)  NULL,
+    handlerID    INT           NULL,          -- nhân viên CSKH phụ trách
+    handlerRole  VARCHAR(20)   NULL,          -- luôn là 'CustomerCare' khi có handlerID
+    CONSTRAINT CK_TICKET_type     CHECK (ticketType IN ('Support','Complaint','Feedback')),
+    CONSTRAINT CK_TICKET_priority CHECK (priority IN ('Low','Normal','High')),
+    CONSTRAINT CK_TICKET_status   CHECK (status IN ('Open','InProgress','Forwarded','Resolved','Closed')),
+    CONSTRAINT CK_TICKET_forward  CHECK (forwardedTo IS NULL OR forwardedTo IN ('Designer','OrderStaff','Admin')),
+    CONSTRAINT CK_TICKET_handler  CHECK (
+        (handlerID IS NULL AND handlerRole IS NULL) OR
+        (handlerID IS NOT NULL AND handlerRole = 'CustomerCare')),
+    CONSTRAINT FK_TICKET_CUSTOMER FOREIGN KEY (customerID) REFERENCES CUSTOMER(customerID),
+    CONSTRAINT FK_TICKET_ORDER    FOREIGN KEY (orderID)    REFERENCES [ORDER](orderID),
+    CONSTRAINT FK_TICKET_HANDLER  FOREIGN KEY (handlerID, handlerRole) REFERENCES EMPLOYEE(employeeID, role)
+);
+GO
+
+-- Lịch sử hỗ trợ khách hàng (mỗi lần cập nhật phiếu)
+CREATE TABLE SUPPORT_TICKET_LOG (
+    logID        INT IDENTITY(1,1) CONSTRAINT PK_SUPPORT_TICKET_LOG PRIMARY KEY,
+    ticketID     INT            NOT NULL,
+    newStatus    VARCHAR(20)    NOT NULL,
+    note         NVARCHAR(500)  NULL,
+    changedTime  DATETIME2(0)   NOT NULL CONSTRAINT DF_TICKETLOG_time DEFAULT SYSDATETIME(),
+    employeeID   INT            NOT NULL,
+    employeeRole VARCHAR(20)    NOT NULL CONSTRAINT DF_TICKETLOG_role DEFAULT 'CustomerCare',
+    CONSTRAINT CK_TICKETLOG_status CHECK (newStatus IN ('Open','InProgress','Forwarded','Resolved','Closed')),
+    CONSTRAINT CK_TICKETLOG_role   CHECK (employeeRole = 'CustomerCare'),
+    CONSTRAINT FK_TICKETLOG_TICKET   FOREIGN KEY (ticketID) REFERENCES SUPPORT_TICKET(ticketID) ON DELETE CASCADE,
+    CONSTRAINT FK_TICKETLOG_EMPLOYEE FOREIGN KEY (employeeID, employeeRole) REFERENCES EMPLOYEE(employeeID, role)
+);
+GO
+
 CREATE INDEX IX_TEMPLATE_product        ON TEMPLATE(productID);
 CREATE INDEX IX_CUSTOM_DESIGN_template  ON CUSTOM_DESIGN(templateID);
 CREATE INDEX IX_CUSTOM_DESIGN_customer  ON CUSTOM_DESIGN(customerID);
@@ -189,4 +250,11 @@ CREATE INDEX IX_HISTORY_employee        ON ORDER_STATUS_HISTORY(employeeID);
 CREATE INDEX IX_DETAILS_order           ON ORDER_DETAILS(orderID);
 CREATE INDEX IX_DETAILS_design          ON ORDER_DETAILS(designID);
 CREATE INDEX IX_REVIEW_customer         ON REVIEW(customerID);
+CREATE INDEX IX_TEMPLATE_designer       ON TEMPLATE(designerID);
+CREATE INDEX IX_ACCOUNT_role            ON ACCOUNT(role);
+CREATE INDEX IX_TICKET_customer         ON SUPPORT_TICKET(customerID);
+CREATE INDEX IX_TICKET_order            ON SUPPORT_TICKET(orderID);
+CREATE INDEX IX_TICKET_status           ON SUPPORT_TICKET(status);
+CREATE INDEX IX_TICKET_handler          ON SUPPORT_TICKET(handlerID);
+CREATE INDEX IX_TICKETLOG_ticket        ON SUPPORT_TICKET_LOG(ticketID);
 GO
