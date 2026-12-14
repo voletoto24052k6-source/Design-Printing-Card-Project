@@ -1,8 +1,9 @@
 ﻿/* PrintCard design editor — built on Fabric.js 5.x (static/js/vendor/fabric.min.js).
  *
  * The template SVG is split in two: its <text> nodes become editable fabric.IText
- * objects, everything else becomes the (locked) canvas background. Only the text
- * objects are saved (CUSTOM_DESIGN.content); the PNG export goes to imageUrl.
+ * objects, everything else becomes the (locked) canvas background. Text objects and the
+ * customer's uploaded logo/photos are saved (CUSTOM_DESIGN.content); the PNG export (300 DPI)
+ * goes to imageUrl. The canvas size is fixed per product type (data-spec, in mm).
  */
 (() => {
   const root = document.getElementById("design-editor");
@@ -20,6 +21,20 @@
     return;
   }
 
+  let spec = {};
+  try { spec = JSON.parse(root.dataset.spec || "{}"); } catch { spec = {}; }
+  const PX_PER_MM = Number(spec.px_per_mm) || 10;
+  const PRINT_DPI = Number(spec.print_dpi) || 300;
+  const GOOD_DPI = Number(spec.good_dpi) || 300;
+  const MIN_DPI = Number(spec.min_dpi) || 150;
+  const MAX_IMAGES = 10;
+  const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+  const MIN_LONG_SIDE = 300;
+  const IMAGE_TYPES = ["image/png", "image/jpeg"];
+  const uploadUrl = root.dataset.uploadUrl || "";
+  const uploadBase = root.dataset.uploadBase || "/static/img/uploads/";
+  const imageInput = document.getElementById("image-file");
+  const statusList = document.getElementById("image-status");
   const MAX_OBJECTS = 30;
   const FONTS = ["Arial", "Georgia", "Times New Roman", "Verdana", "Tahoma", "Trebuchet MS", "Courier New"];
   const ACCENT = "#b49458";
@@ -40,6 +55,10 @@
 
   // ---- canvas size ---------------------------------------------------------
   function setSizeFromTemplate() {
+    if (spec.width_mm && spec.height_mm) {   // fixed per product type: ignores whatever the template SVG declares
+      canvas.setDimensions({ width: Math.round(spec.width_mm * PX_PER_MM), height: Math.round(spec.height_mm * PX_PER_MM) });
+      return;
+    }
     const size = typeof template.size === "string" ? template.size : "";
     const mm = size.match(/^(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)mm$/i);
     if (mm) canvas.setDimensions({ width: 900, height: Math.round(900 * Number(mm[2]) / Number(mm[1])) });
@@ -114,13 +133,100 @@
   }
 
   const texts = () => canvas.getObjects().filter(object => object.type === "i-text");
+  const images = () => canvas.getObjects().filter(object => object.type === "image");
+  const userObjects = () => canvas.getObjects().filter(object => object.type === "i-text" || object.type === "image");
+  const activeImage = () => {
+    const object = canvas.getActiveObject();
+    return object && object.type === "image" ? object : null;
+  };
+  const isImageSpec = spec => spec && spec.type === "image";
+
+  // ---- uploaded images: resolution (DPI) rules ------------------------------
+  // Effective DPI = native pixels per inch of the printed size = 25.4 * px/mm / scale.
+  const MAX_IMAGE_SCALE = (25.4 * PX_PER_MM) / MIN_DPI;     // beyond this the image would drop below MIN_DPI
+  const GOOD_IMAGE_SCALE = (25.4 * PX_PER_MM) / GOOD_DPI;   // up to this the image is at least GOOD_DPI
+  const imageDpi = object => (25.4 * PX_PER_MM) / Math.max(object.scaleX || 1, object.scaleY || 1);
+  const dpiLevel = dpi => (dpi >= GOOD_DPI - 0.5 ? "ok" : dpi >= MIN_DPI - 0.5 ? "warn" : "bad");
+  const LEVEL_COLOR = { ok: ACCENT, warn: "#d97706", bad: "#dc2626" };
+  const LEVEL_TEXT = {
+    ok: "đạt chuẩn in",
+    warn: "hơi mờ khi in – nên thu nhỏ ảnh hoặc dùng ảnh lớn hơn",
+    bad: "quá mờ, không thể in – hãy thu nhỏ ảnh",
+  };
+  let exporting = false;
+
+  function updateImageStatus() {
+    const list = images();
+    if (statusList) statusList.textContent = "";
+    list.forEach((object, index) => {
+      const dpi = imageDpi(object);
+      const level = dpiLevel(dpi);
+      object.__level = level;
+      object.__dpi = dpi;
+      object.set({ borderColor: LEVEL_COLOR[level], cornerColor: LEVEL_COLOR[level] });
+      if (statusList) {
+        const item = document.createElement("li");
+        item.className = "dpi-" + level;
+        item.textContent = `Ảnh ${index + 1}: ${Math.round(dpi)} DPI – ${LEVEL_TEXT[level]}`;
+        statusList.appendChild(item);
+      }
+    });
+    canvas.requestRenderAll();
+  }
+
+  // A small badge on images that are not print-sharp (never drawn into the exported PNG).
+  canvas.on("after:render", event => {
+    if (exporting) return;
+    const ctx = event.ctx;
+    const cssScale = (canvas.lowerCanvasEl.clientWidth / canvas.getWidth()) || 1;
+    images().forEach(object => {
+      if (!object.__level || object.__level === "ok") return;
+      const box = object.getBoundingRect(true, true);
+      const label = `${object.__level === "bad" ? "Quá mờ" : "Hơi mờ"} · ${Math.round(object.__dpi)} DPI`;
+      const size = 13 / cssScale;
+      ctx.save();
+      ctx.font = `bold ${size}px Arial`;
+      const width = ctx.measureText(label).width + size;
+      ctx.fillStyle = LEVEL_COLOR[object.__level];
+      ctx.fillRect(box.left, box.top, width, size * 1.7);
+      ctx.fillStyle = "#fff";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, box.left + size / 2, box.top + size * 0.85);
+      ctx.restore();
+    });
+  });
+
+  function makeImage(imageSpec) {
+    return new Promise(resolve => {
+      const name = String(imageSpec.src || "").split("/").pop();
+      if (!/^[\w.-]+$/.test(name)) { resolve(null); return; }
+      fabric.Image.fromURL(uploadBase + name, image => {
+        if (!image || !image.width) { resolve(null); return; }
+        image.set({
+          left: imageSpec.left, top: imageSpec.top, originX: "left", originY: "top",
+          scaleX: imageSpec.scaleX || 1, scaleY: imageSpec.scaleY || 1, angle: imageSpec.angle || 0,
+          cornerColor: ACCENT, borderColor: ACCENT, cornerStyle: "circle", cornerSize: 10,
+          transparentCorners: false, lockUniScaling: true,
+        });
+        image.setControlsVisibility({ mt: false, mb: false, ml: false, mr: false });
+        image.__src = imageSpec.src;
+        resolve(image);
+      }, { crossOrigin: "anonymous" });
+    });
+  }
   const activeText = () => {
     const object = canvas.getActiveObject();
     return object && object.type === "i-text" ? object : null;
   };
 
   function snapshot() {
-    return texts().filter(object => object.text && object.text.trim()).map(object => ({
+    const imageSpecs = images().filter(object => object.__src).map(object => ({
+      type: "image", src: object.__src,
+      left: round(object.left), top: round(object.top),
+      scaleX: round(object.scaleX, 4), scaleY: round(object.scaleY, 4),
+      angle: round(((object.angle % 360) + 360) % 360),
+    }));
+    const textSpecs = texts().filter(object => object.text && object.text.trim()).map(object => ({
       text: object.text,
       left: round(object.left), top: round(object.top),
       originX: object.originX, originY: object.originY,
@@ -133,6 +239,7 @@
       scaleX: round(object.scaleX, 3), scaleY: round(object.scaleY, 3),
       charSpacing: Math.round(object.charSpacing || 0),
     }));
+    return [...imageSpecs, ...textSpecs];
   }
 
   // ---- history (Fabric has no built-in undo) ------------------------------
@@ -152,12 +259,15 @@
     clearTimeout(timer);
     timer = setTimeout(record, 300);
   }
-  function restore(specs) {
+  async function restore(specs) {
     restoring = true;
     canvas.discardActiveObject();
-    texts().forEach(object => canvas.remove(object));
-    specs.forEach(spec => canvas.add(makeText(spec)));
+    userObjects().forEach(object => canvas.remove(object));
+    const made = await Promise.all(specs.filter(isImageSpec).map(makeImage));
+    made.forEach(object => { if (object) canvas.add(object); });
+    specs.filter(item => !isImageSpec(item)).forEach(item => canvas.add(makeText(item)));
     restoring = false;
+    updateImageStatus();
     canvas.requestRenderAll();
     syncPanel();
   }
@@ -198,8 +308,18 @@
   canvas.on("selection:created", syncPanel);
   canvas.on("selection:updated", syncPanel);
   canvas.on("selection:cleared", syncPanel);
+  // Never let an image be enlarged past MIN_DPI: that is the "too blurry" block.
+  canvas.on("object:scaling", event => {
+    const target = event.target;
+    if (target && target.type === "image" && Math.max(target.scaleX, target.scaleY) > MAX_IMAGE_SCALE) {
+      target.set({ scaleX: MAX_IMAGE_SCALE, scaleY: MAX_IMAGE_SCALE });
+      message.textContent = `Ảnh đã đạt cỡ tối đa (${MIN_DPI} DPI); phóng to hơn nữa sẽ bị mờ khi in.`;
+    }
+    if (target && target.type === "image") updateImageStatus();
+  });
   canvas.on("object:modified", event => {
     if (event.target && event.target.type === "i-text") { bakeScale(event.target); syncPanel(); }
+    if (event.target && event.target.type === "image") updateImageStatus();
     scheduleRecord();
   });
   canvas.on("text:changed", event => {
@@ -212,7 +332,7 @@
     syncPanel();
     scheduleRecord();
   });
-  canvas.on("object:removed", scheduleRecord);
+  canvas.on("object:removed", () => { scheduleRecord(); updateImageStatus(); });
 
   textInput.addEventListener("input", () => {
     const object = activeText();
@@ -265,9 +385,77 @@
     canvas.remove(object);
     canvas.requestRenderAll();
   });
+  function removeActiveImage() {
+    const object = activeImage();
+    if (!object) { message.textContent = "Hãy bấm chọn một ảnh trên khung thiết kế trước."; return; }
+    canvas.discardActiveObject();
+    canvas.remove(object);
+    canvas.requestRenderAll();
+  }
+  document.getElementById("delete-image").addEventListener("click", removeActiveImage);
+
+  // ---- add a logo / photo ----------------------------------------------------
+  function readImageSize(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const probe = new Image();
+      probe.onload = () => { URL.revokeObjectURL(url); resolve({ width: probe.naturalWidth, height: probe.naturalHeight }); };
+      probe.onerror = () => { URL.revokeObjectURL(url); reject(new Error("Tệp ảnh không hợp lệ hoặc bị hỏng.")); };
+      probe.src = url;
+    });
+  }
+
+  async function addImageFromFile(file) {
+    if (!file) return;
+    if (!IMAGE_TYPES.includes(file.type)) { message.textContent = "Chỉ chấp nhận ảnh PNG hoặc JPG."; return; }
+    if (file.size > MAX_UPLOAD_BYTES) { message.textContent = "Ảnh vượt quá 5 MB. Vui lòng chọn ảnh nhỏ hơn."; return; }
+    if (images().length >= MAX_IMAGES) { message.textContent = `Tối đa ${MAX_IMAGES} ảnh trên một thiết kế.`; return; }
+    message.textContent = "Đang kiểm tra ảnh…";
+    try {
+      const size = await readImageSize(file);
+      if (Math.max(size.width, size.height) < MIN_LONG_SIDE) {
+        message.textContent = `Ảnh quá nhỏ (${size.width}×${size.height} px) nên sẽ bị mờ khi in. Cần cạnh dài tối thiểu ${MIN_LONG_SIDE} px.`;
+        return;
+      }
+      const form = new FormData();
+      form.append("image", file);
+      const response = await fetch(uploadUrl, {
+        method: "POST", headers: { "X-CSRFToken": root.dataset.csrf }, body: form, credentials: "same-origin",
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || "Không thể tải ảnh lên.");
+
+      // Start at up to ~35% of the card, but never larger than the size that still gives GOOD_DPI.
+      const fit = Math.min((canvas.getWidth() * 0.35) / result.width, (canvas.getHeight() * 0.35) / result.height);
+      const scale = Math.min(fit, GOOD_IMAGE_SCALE);
+      const object = await makeImage({
+        src: result.src, scaleX: scale, scaleY: scale, angle: 0,
+        left: (canvas.getWidth() - result.width * scale) / 2, top: (canvas.getHeight() - result.height * scale) / 2,
+      });
+      if (!object) throw new Error("Không hiển thị được ảnh. Vui lòng thử ảnh khác.");
+      canvas.add(object);
+      canvas.sendToBack(object);          // text always stays above pictures
+      canvas.setActiveObject(object);
+      updateImageStatus();
+      message.textContent = "Đã thêm ảnh. Kéo để đặt vào vị trí mong muốn.";
+      scheduleRecord();
+    } catch (error) {
+      message.textContent = error.message || "Không thể tải ảnh lên.";
+    }
+  }
+  document.getElementById("add-image").addEventListener("click", () => {
+    if (!uploadUrl) { message.textContent = "Chức năng thêm ảnh chưa sẵn sàng."; return; }
+    imageInput.click();
+  });
+  imageInput.addEventListener("change", () => {
+    const file = imageInput.files && imageInput.files[0];
+    imageInput.value = "";
+    addImageFromFile(file);
+  });
+
   document.getElementById("undo").addEventListener("click", undo);
   document.addEventListener("keydown", event => {
-    const object = activeText();
+    const object = activeText() || activeImage();
     if (event.key === "Delete" && object && !object.isEditing && document.activeElement === document.body) {
       canvas.discardActiveObject();
       canvas.remove(object);
@@ -412,9 +600,9 @@
     const multiline = text.includes("\n");
     return {
       text,
-      left: (px - view.x) * view.scale,
+      left: (px - view.x) * view.scale + view.ox,
       // SVG y is the first baseline; objects are positioned by the middle (one line) or the top (several lines).
-      top: (py - view.y) * view.scale - (multiline ? 0.93 : 0.35) * fontSize,
+      top: (py - view.y) * view.scale + view.oy - (multiline ? 0.93 : 0.35) * fontSize,
       originX: align, originY: multiline ? "top" : "center", textAlign: align,
       fontSize, fill: svgColor(inherited(node, "fill"), doc),
       fontFamily: fontFamilyFor(inherited(node, "font-family")),
@@ -454,8 +642,10 @@
       w: hasBox ? box[2] : (parseFloat(svg.getAttribute("width")) || 900),
       h: hasBox ? box[3] : (parseFloat(svg.getAttribute("height")) || 540),
     };
-    view.scale = view.w >= view.h ? 900 / view.w : 1000 / view.h;
-    canvas.setDimensions({ width: Math.round(view.w * view.scale), height: Math.round(view.h * view.scale) });
+    // The canvas size is fixed by the product type; the template is fitted (centred) into it.
+    view.scale = Math.min(canvas.getWidth() / view.w, canvas.getHeight() / view.h);
+    view.ox = (canvas.getWidth() - view.w * view.scale) / 2;
+    view.oy = (canvas.getHeight() - view.h * view.scale) / 2;
     svgRules = readStyleRules(svg);
 
     const specs = [];
@@ -476,6 +666,10 @@
   // Saved positions are in the canvas size of the moment they were saved.
   function scaleSpec(spec, ratio) {
     if (!(ratio > 0) || Math.abs(ratio - 1) < 0.01) return spec;
+    if (isImageSpec(spec)) {
+      return { ...spec, left: spec.left * ratio, top: spec.top * ratio,
+               scaleX: (spec.scaleX || 1) * ratio, scaleY: (spec.scaleY || 1) * ratio };
+    }
     return {
       ...spec,
       left: spec.left * ratio, top: spec.top * ratio,
@@ -497,18 +691,23 @@
       }
     }
     // Saved text always wins; the template's own text is only used to start a brand-new design.
-    const saved = savedObjects.filter(item => item && typeof item.text === "string" && item.text.trim());
+    const saved = savedObjects.filter(item => item && (
+      (item.type === "image" && typeof item.src === "string") || (typeof item.text === "string" && item.text.trim())));
     const ratio = savedCanvas && savedCanvas.width > 0 ? canvas.getWidth() / savedCanvas.width : 1;
     const specs = saved.length
       ? saved.map(item => (item.left === undefined && item.x !== undefined ? fromLegacy(item) : scaleSpec(item, ratio)))
       : (root.dataset.seed === "1" ? seeds : []);
     let failed = 0;
     restoring = true;
-    specs.slice(0, MAX_OBJECTS).forEach(spec => {
+    const imageSpecs = specs.filter(isImageSpec).slice(0, MAX_IMAGES);
+    const madeImages = await Promise.all(imageSpecs.map(makeImage));
+    madeImages.forEach(object => { if (object) canvas.add(object); else failed += 1; });
+    specs.filter(item => !isImageSpec(item)).slice(0, MAX_OBJECTS).forEach(spec => {
       try { canvas.add(makeText(spec)); } catch { failed += 1; }   // one bad object must not drop the rest
     });
     restoring = false;
-    if (failed) message.textContent = `Không khôi phục được ${failed} đối tượng chữ đã lưu.`;
+    updateImageStatus();
+    if (failed) message.textContent = `Không khôi phục được ${failed} đối tượng (chữ hoặc ảnh) đã lưu.`;
     fit();
     canvas.requestRenderAll();
     record();
@@ -519,11 +718,25 @@
     const editing = activeText();
     if (editing && editing.isEditing) editing.exitEditing();
     canvas.discardActiveObject();
+    updateImageStatus();
+    const blurry = images().filter(object => object.__level === "bad").length;
+    if (blurry) {
+      message.textContent = `Có ${blurry} ảnh quá mờ để in. Hãy thu nhỏ hoặc thay ảnh có độ phân giải cao hơn.`;
+      return;
+    }
+    const soft = images().filter(object => object.__level === "warn").length;
+    if (soft && !window.confirm(`Có ${soft} ảnh dưới ${GOOD_DPI} DPI nên có thể hơi mờ khi in. Bạn vẫn muốn lưu?`)) return;
     canvas.requestRenderAll();
     message.textContent = "Đang lưu…";
     try {
       let image = null;
-      try { image = canvas.toDataURL({ format: "png", multiplier: 1 }); } catch { image = null; }
+      // Export at PRINT_DPI (canvas is PX_PER_MM px per mm); fall back to 1x if the PNG would be too big for the server.
+      const multiplier = Math.max(1, PRINT_DPI / (25.4 * PX_PER_MM));
+      exporting = true;
+      try {
+        image = canvas.toDataURL({ format: "png", multiplier });
+        if (image.length > 10_000_000) image = canvas.toDataURL({ format: "png", multiplier: 1 });
+      } catch { image = null; } finally { exporting = false; }
       const response = await fetch(root.dataset.saveUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-CSRFToken": root.dataset.csrf },

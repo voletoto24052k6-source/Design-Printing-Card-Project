@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import os
 import base64
+import io
+import uuid
 from typing import Any
 from dotenv import load_dotenv
 from functools import wraps
@@ -23,7 +25,9 @@ from flask import Blueprint, current_app, flash, redirect, render_template, requ
 from datetime import date, datetime, timedelta
 from flask import Flask
 from flask_wtf.csrf import CSRFProtect
+from PIL import Image, ImageOps  # pip install Pillow
 import secrets
+from urllib.request import Request, urlopen
 from urllib.parse import urlparse, urlencode
 import unicodedata
 from contextlib import contextmanager
@@ -157,7 +161,8 @@ def _password_matches(password: str, stored_password: str) -> tuple[bool, bool]:
 
 def create_account(
     *, username: str, email: str, full_name: str, phone: str | None,
-    address: str | None, position: str | None, password: str, role: str,
+    address: str | None, position: str | None, role: str,
+    password: str = "", password_hash: str | None = None,
 ) -> bool:
     """Create ACCOUNT and its matching role profile in one transaction."""
     canonical_role = _VALID_ROLES.get(role.lower())
@@ -175,7 +180,7 @@ def create_account(
             if duplicate is not None:
                 return False
 
-            password_hash = generate_password_hash(password, method="scrypt")
+            password_hash = password_hash or generate_password_hash(password, method="scrypt")
             account_row = cursor.execute(
                 "INSERT INTO ACCOUNT (username, [password], email, role) "
                 "OUTPUT INSERTED.accountID VALUES (?, ?, ?, ?)",
@@ -269,6 +274,145 @@ def authenticate_account(login_name: str, password: str) -> dict[str, Any] | Non
     finally:
         connection.close()
 
+# --- app/auth/otp.py ---
+OTP_TTL_MINUTES = 5
+OTP_MAX_ATTEMPTS = 5
+OTP_RESEND_SECONDS = 60
+OTP_MAX_PER_PHONE_HOUR = 5
+OTP_MAX_PER_IP_HOUR = 15
+_VN_MOBILE = re.compile(r"^0[35789]\d{8}$")
+
+
+class OtpError(ValueError):
+    """Thông báo an toàn để hiển thị cho người dùng."""
+
+
+def normalize_phone(raw: str) -> str | None:
+    digits = re.sub(r"[\s.\-()]", "", raw or "")
+    if digits.startswith("+84"):
+        digits = "0" + digits[3:]
+    return digits if _VN_MOBILE.fullmatch(digits) else None
+
+
+def send_sms(phone: str, content: str) -> None:
+    """SMS_PROVIDER=speedsms gửi thật; console (mặc định) chỉ ghi ra log, dùng khi chạy thử."""
+    provider = os.getenv("SMS_PROVIDER", "console").strip().lower()
+    if provider == "console":
+        current_app.logger.warning("SMS thử nghiệm tới %s: %s", phone, content)
+        return
+    token = os.getenv("SPEEDSMS_TOKEN", "").strip()
+    if provider != "speedsms" or not token:
+        raise RuntimeError("Cấu hình SMS_PROVIDER / SPEEDSMS_TOKEN chưa đúng.")
+    body = json.dumps({
+        "to": [phone], "content": content,
+        "sms_type": int(os.getenv("SPEEDSMS_SMS_TYPE", "2")),
+        "sender": os.getenv("SPEEDSMS_SENDER", "").strip(),
+    }).encode("utf-8")
+    auth_header = base64.b64encode(f"{token}:x".encode()).decode()
+    request_ = Request(
+        "https://api.speedsms.vn/index.php/sms/send", data=body,
+        headers={"Content-Type": "application/json", "Authorization": f"Basic {auth_header}"},
+    )
+    with urlopen(request_, timeout=10) as response:
+        result = json.load(response)
+    if result.get("status") != "success" or (result.get("data") or {}).get("invalidPhone"):
+        raise RuntimeError(f"SpeedSMS từ chối: {result.get('code')} {result.get('message')}")
+
+
+def _otp_hash(token: str, code: str) -> str:
+    key = str(current_app.config["SECRET_KEY"]).encode()
+    return hmac.new(key, f"{token}:{code}".encode(), hashlib.sha256).hexdigest()
+
+
+def _send_code(phone: str, code: str) -> None:
+    send_sms(phone, f"PrintCard: ma xac thuc cua ban la {code}, hieu luc {OTP_TTL_MINUTES} phut.")
+
+
+def _check_quota(cursor: Any, phone: str, ip: str) -> None:
+    for column, value, limit in (("phone", phone, OTP_MAX_PER_PHONE_HOUR), ("ip", ip, OTP_MAX_PER_IP_HOUR)):
+        used = cursor.execute(
+            f"SELECT COALESCE(SUM(sends), 0) FROM PHONE_OTP WITH (UPDLOCK, HOLDLOCK) "
+            f"WHERE {column} = ? AND sentAt > DATEADD(HOUR, -1, SYSDATETIME())", (value,),
+        ).fetchone()[0]
+        if used >= limit:
+            raise OtpError("Bạn đã yêu cầu quá nhiều mã. Vui lòng thử lại sau 1 giờ.")
+
+
+def start_otp(payload: dict[str, Any], ip: str) -> str:
+    token = secrets.token_urlsafe(32)
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    with _cursor(commit=True) as cursor:
+        cursor.execute("DELETE FROM PHONE_OTP WHERE sentAt < DATEADD(DAY, -1, SYSDATETIME())")
+        _check_quota(cursor, payload["phone"], ip)
+        cursor.execute(
+            "INSERT INTO PHONE_OTP (token, phone, ip, codeHash, payload, expiresAt) "
+            "VALUES (?, ?, ?, ?, ?, DATEADD(MINUTE, ?, SYSDATETIME()))",
+            (token, payload["phone"], ip, _otp_hash(token, code),
+             json.dumps(payload, ensure_ascii=False), OTP_TTL_MINUTES),
+        )
+    try:
+        _send_code(payload["phone"], code)
+    except Exception:
+        with _cursor(commit=True) as cursor:
+            cursor.execute("DELETE FROM PHONE_OTP WHERE token = ?", (token,))
+        raise
+    return token
+
+
+def otp_phone(token: str) -> str | None:
+    with _cursor() as cursor:
+        row = cursor.execute("SELECT phone FROM PHONE_OTP WHERE token = ?", (token,)).fetchone()
+    return str(row[0]) if row else None
+
+
+def resend_otp(token: str, ip: str) -> None:
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    with _cursor(commit=True) as cursor:
+        row = cursor.execute(
+            "SELECT phone, DATEDIFF(SECOND, sentAt, SYSDATETIME()) FROM PHONE_OTP WITH (UPDLOCK, ROWLOCK) "
+            "WHERE token = ?", (token,),
+        ).fetchone()
+        if row is None:
+            raise OtpError("Phiên xác thực không còn. Vui lòng đăng ký lại.")
+        if row[1] < OTP_RESEND_SECONDS:
+            raise OtpError(f"Vui lòng đợi {OTP_RESEND_SECONDS - row[1]} giây rồi gửi lại.")
+        _check_quota(cursor, row[0], ip)
+        cursor.execute(
+            "UPDATE PHONE_OTP SET codeHash = ?, attempts = 0, sends = sends + 1, sentAt = SYSDATETIME(), "
+            "expiresAt = DATEADD(MINUTE, ?, SYSDATETIME()) WHERE token = ?",
+            (_otp_hash(token, code), OTP_TTL_MINUTES, token),
+        )
+    _send_code(str(row[0]), code)
+
+
+def check_otp(token: str, code: str) -> dict[str, Any]:
+    """Mỗi lần thử được đếm trong database nên không thể lách bằng cookie cũ."""
+    with _cursor(commit=True) as cursor:
+        row = cursor.execute(
+            "UPDATE PHONE_OTP SET attempts = attempts + 1 OUTPUT INSERTED.codeHash, INSERTED.payload "
+            "WHERE token = ? AND attempts < ? AND expiresAt > SYSDATETIME()",
+            (token, OTP_MAX_ATTEMPTS),
+        ).fetchone()
+    if row is None:
+        raise OtpError("Mã đã hết hạn hoặc nhập sai quá nhiều lần. Hãy bấm gửi lại mã.")
+    if not hmac.compare_digest(str(row[0]).strip(), _otp_hash(token, code)):
+        raise OtpError("Mã xác thực không đúng.")
+    return json.loads(row[1])
+
+
+def finish_otp(token: str) -> None:
+    """Xóa dữ liệu đăng ký nhưng giữ dòng để vẫn tính giới hạn số SMS."""
+    with _cursor(commit=True) as cursor:
+        cursor.execute("UPDATE PHONE_OTP SET payload = N'{}', expiresAt = SYSDATETIME() WHERE token = ?", (token,))
+
+
+def account_exists(email: str, username: str) -> bool:
+    with _cursor() as cursor:
+        return cursor.execute(
+            "SELECT 1 FROM ACCOUNT WHERE email = ? OR username = ?", (email, username)
+        ).fetchone() is not None
+
+
 # --- app/auth/routes.py ---
 auth = Blueprint("auth", __name__, url_prefix="/auth")
 
@@ -356,10 +500,9 @@ def register():
             errors.append("Họ tên là bắt buộc và tối đa 100 ký tự.")
         if len(values["email"]) > 100 or not _EMAIL.fullmatch(values["email"]):
             errors.append("Email không hợp lệ hoặc vượt quá 100 ký tự.")
-        if len(values["phone"]) > 15:
-            errors.append("Số điện thoại tối đa 15 ký tự.")
-        if values["role"] in STAFF_ROLES and not values["phone"]:
-            errors.append("Số điện thoại là bắt buộc với tài khoản nhân viên.")
+        phone = normalize_phone(values["phone"])
+        if phone is None:
+            errors.append("Nhập số di động Việt Nam hợp lệ (ví dụ 0912345678) để nhận mã OTP.")
         address_limit = 255 if values["role"] in STAFF_ROLES else 300
         if len(values["address"]) > address_limit:
             errors.append(f"Địa chỉ tối đa {address_limit} ký tự.")
@@ -379,41 +522,68 @@ def register():
             return render_page("auth_register", values=values), 400
 
         try:
-            created = create_account(
-                username=values["username"],
-                email=values["email"],
-                full_name=values["full_name"],
-                phone=values["phone"] or None,
-                address=values["address"] or None,
-                position=values["position"] or None,
-                password=password,
-                role=values["role"],
-            )
+            if account_exists(values["email"], values["username"]):
+                flash("Email hoặc tên đăng nhập này đã được sử dụng.", "error")
+                return render_page("auth_register", values=values), 409
+            session["otp_token"] = start_otp({
+                **values, "phone": phone,
+                "password_hash": generate_password_hash(password, method="scrypt"),
+            }, request.remote_addr or "")
+        except OtpError as error:
+            flash(str(error), "error")
+            return render_page("auth_register", values=values), 429
         except Exception:
-            current_app.logger.exception("Account registration failed")
-            flash("Chưa thể tạo tài khoản lúc này. Vui lòng thử lại sau.", "error")
+            current_app.logger.exception("OTP sending failed")
+            flash("Chưa thể gửi mã xác thực. Vui lòng thử lại sau.", "error")
             return render_page("auth_register", values=values), 503
-
-        if not created:
-            flash("Email hoặc tên đăng nhập này đã được sử dụng.", "error")
-            return render_page("auth_register", values=values), 409
-
-        # Sign in the newly created account using the same DB-backed profile data.
-        try:
-            account = authenticate_account(values["email"], password)
-        except Exception:
-            current_app.logger.exception("New account sign-in failed")
-            flash("Tài khoản đã tạo nhưng chưa thể đăng nhập. Hãy đăng nhập lại.", "error")
-            return redirect(url_for("auth.login"))
-        if account is None:
-            flash("Tài khoản đã tạo nhưng chưa thể đăng nhập. Hãy đăng nhập lại.", "error")
-            return redirect(url_for("auth.login"))
-
-        _sign_in(account)
-        flash("Đăng ký thành công.", "success")
-        return _redirect_by_role(account["role"])
+        flash("Đã gửi mã OTP đến số điện thoại của bạn.", "success")
+        return redirect(url_for("auth.verify"))
 
     return render_page("auth_register", values=values)
+
+@auth.route("/verify", methods=["GET", "POST"])
+def verify():
+    token = session.get("otp_token", "")
+    try:
+        phone = otp_phone(token) if token else None
+        if phone is None:
+            flash("Vui lòng đăng ký để nhận mã xác thực.", "info")
+            return redirect(url_for("auth.register"))
+        if request.method == "POST":
+            data = check_otp(token, _form_value("code"))
+            created = create_account(
+                username=data["username"], email=data["email"], full_name=data["full_name"],
+                phone=data["phone"], address=data["address"] or None,
+                position=data["position"] or None, role=data["role"],
+                password_hash=data["password_hash"],
+            )
+            finish_otp(token)
+            session.pop("otp_token", None)
+            if not created:
+                flash("Email hoặc tên đăng nhập này đã được sử dụng.", "error")
+                return redirect(url_for("auth.register"))
+            flash("Xác thực thành công. Bạn có thể đăng nhập.", "success")
+            return redirect(url_for("auth.login"))
+    except OtpError as error:
+        flash(str(error), "error")
+    except Exception:
+        current_app.logger.exception("OTP verification failed")
+        flash("Chưa thể xác thực lúc này. Vui lòng thử lại.", "error")
+        return redirect(url_for("auth.register"))
+    return render_page("auth_verify", masked_phone=f"{phone[:3]}****{phone[-3:]}")
+
+@auth.post("/verify/resend")
+def verify_resend():
+    try:
+        resend_otp(session.get("otp_token", ""), request.remote_addr or "")
+    except OtpError as error:
+        flash(str(error), "error")
+    except Exception:
+        current_app.logger.exception("OTP resend failed")
+        flash("Chưa thể gửi lại mã. Vui lòng thử lại sau.", "error")
+    else:
+        flash("Đã gửi mã mới.", "success")
+    return redirect(url_for("auth.verify"))
 
 def _safe_login_destination(candidate: str | None) -> str | None:
     """Accept only a local path or an absolute URL on this same host."""
@@ -496,8 +666,54 @@ def admin_home():
 
 # --- app/catalog/service.py ---
 ALLOWED_PRODUCT_NAMES = ("Card visit", "Name tag", "Thiệp mời")
+_NORMALIZED_PRODUCT_NAMES = tuple(
+    name.strip().lower() for name in ALLOWED_PRODUCT_NAMES
+)
 
-_NORMALIZED_PRODUCT_NAMES = tuple(name.lower() for name in ALLOWED_PRODUCT_NAMES)
+# Kích thước in CỐ ĐỊNH cho từng loại sản phẩm. Trình chỉnh sửa luôn dựng khung đúng kích thước này,
+# bất kể file SVG mẫu khai báo thế nào. px_per_mm: số pixel của khung thiết kế trên mỗi mm.
+PRODUCT_SPECS = {
+    "card visit": {"label": "Card visit", "width_mm": 90, "height_mm": 54, "px_per_mm": 10},
+    "name tag": {"label": "Name tag dọc", "width_mm": 54, "height_mm": 86, "px_per_mm": 10},
+    "thiệp mời": {"label": "Thiệp mời (A5)", "width_mm": 148, "height_mm": 210, "px_per_mm": 6},
+}
+# Name tag có 2 kiểu: dọc (mặc định, như trên) và ngang. Mẫu nào thuộc kiểu nào được nhận ra từ tỉ lệ file mẫu.
+NAME_TAG_LANDSCAPE = {"label": "Name tag ngang", "width_mm": 75, "height_mm": 25, "px_per_mm": 10}
+PRINT_DPI = 300      # độ phân giải xuất file in
+GOOD_IMAGE_DPI = 300  # ảnh >= mức này: đạt chuẩn
+MIN_IMAGE_DPI = 150   # ảnh < mức này: bị chặn (quá mờ); từ 150 đến 300: cảnh báo
+
+def _template_is_landscape(template_content: object, preview_image: object) -> bool | None:
+    """True/False from the template's own artwork (SVG viewBox or image size); None when unknown."""
+    if isinstance(preview_image, str) and preview_image:
+        path = Path(__file__).resolve().parent / "static" / preview_image
+        try:
+            if path.suffix.lower() == ".svg":
+                head = path.read_text(encoding="utf-8", errors="ignore")[:2000]
+                box = re.search(r'viewBox="\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)\s*"', head)
+                if box:
+                    return float(box.group(1)) > float(box.group(2))
+            else:
+                with Image.open(path) as image:
+                    return image.size[0] > image.size[1]
+        except (OSError, ValueError):
+            pass
+    if isinstance(template_content, dict):
+        match = re.match(r"^(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)mm$", str(template_content.get("size", "")), re.I)
+        if match:
+            return float(match.group(1)) > float(match.group(2))
+    return None
+
+def product_spec(product_name: object, template_content: object = None,
+                 preview_image: object = None) -> dict[str, Any] | None:
+    """Fixed print size for a product type; Name tag is portrait or landscape depending on the template."""
+    key = " ".join(unicodedata.normalize("NFC", str(product_name or "")).lower().split())
+    spec = PRODUCT_SPECS.get(key)
+    if spec is None:
+        return None
+    if key == "name tag" and _template_is_landscape(template_content, preview_image):
+        spec = NAME_TAG_LANDSCAPE
+    return {**spec, "print_dpi": PRINT_DPI, "good_dpi": GOOD_IMAGE_DPI, "min_dpi": MIN_IMAGE_DPI}
 
 PAGE_SIZE = 12
 
@@ -664,6 +880,73 @@ def get_template(template_id: int) -> dict[str, Any] | None:
     finally:
         connection.close()
 
+def rating_summaries(template_ids: list[int]) -> dict[int, dict[str, Any]]:
+    """Điểm trung bình theo mẫu; lỗi truy vấn thì trang danh mục vẫn hiển thị."""
+    if not template_ids:
+        return {}
+    marks = ", ".join("?" for _ in template_ids)
+    try:
+        with _cursor() as cursor:
+            rows = cursor.execute(
+                "SELECT cd.templateID, COUNT(*), AVG((r.design + r.quality) / 2.0), "
+                "AVG(CAST(r.design AS FLOAT)), AVG(CAST(r.quality AS FLOAT)) "
+                "FROM REVIEW AS r JOIN ORDER_DETAILS AS d ON d.orderDetailsID = r.orderDetailsID "
+                "JOIN CUSTOM_DESIGN AS cd ON cd.designID = d.designID "
+                f"WHERE cd.templateID IN ({marks}) GROUP BY cd.templateID",
+                template_ids,
+            ).fetchall()
+    except Exception:
+        current_app.logger.exception("Rating summary query failed")
+        return {}
+    return {int(r[0]): {"count": int(r[1]), "average": float(r[2]),
+                        "design": float(r[3]), "quality": float(r[4])} for r in rows}
+
+
+def _short_name(full_name: str | None) -> str:
+    """Ẩn bớt họ tên khi hiển thị công khai: 'Nguyễn Văn An' -> 'An N.'"""
+    words = (full_name or "").split()
+    if not words:
+        return "Khách hàng"
+    return f"{words[-1]} {words[0][0]}." if len(words) > 1 else words[0]
+
+
+def template_reviews(template_id: int) -> list[dict[str, Any]]:
+    try:
+        with _cursor() as cursor:
+            rows = cursor.execute(
+                "SELECT TOP (50) c.fullName, r.design, r.quality, r.comment, r.createdAt "
+                "FROM REVIEW AS r JOIN ORDER_DETAILS AS d ON d.orderDetailsID = r.orderDetailsID "
+                "JOIN CUSTOM_DESIGN AS cd ON cd.designID = d.designID "
+                "JOIN CUSTOMER AS c ON c.customerID = r.customerID "
+                "WHERE cd.templateID = ? ORDER BY r.createdAt DESC, d.orderDetailsID DESC",
+                (template_id,),
+            ).fetchall()
+    except Exception:
+        current_app.logger.exception("Template review query failed")
+        return []
+    return [{"name": _short_name(r[0]), "design": int(r[1]), "quality": int(r[2]),
+             "comment": r[3] or "", "date": r[4]} for r in rows]
+
+
+def reviewable_order(customer_id: int, template_id: int) -> int | None:
+    """Đơn đã giao có chứa mẫu này mà khách chưa đánh giá."""
+    try:
+        with _cursor() as cursor:
+            row = cursor.execute(
+                "SELECT TOP (1) o.orderID FROM [ORDER] AS o "
+                "JOIN ORDER_DETAILS AS d ON d.orderID = o.orderID "
+                "JOIN CUSTOM_DESIGN AS cd ON cd.designID = d.designID "
+                "LEFT JOIN REVIEW AS r ON r.orderDetailsID = d.orderDetailsID "
+                "WHERE o.customerID = ? AND cd.templateID = ? AND o.state = 'Delivered' "
+                "AND r.orderDetailsID IS NULL ORDER BY o.orderDate DESC",
+                (customer_id, template_id),
+            ).fetchone()
+    except Exception:
+        current_app.logger.exception("Reviewable order query failed")
+        return None
+    return int(row[0]) if row else None
+
+
 # --- app/catalog/routes.py ---
 catalog = Blueprint("catalog", __name__, url_prefix="/catalog")
 
@@ -709,6 +992,7 @@ def index():
         selected_category=selected_category,
         search=search,
         templates=templates,
+        ratings=rating_summaries([t["id"] for t in templates]),
         page_number=page,
         pages=pages,
         total=total,
@@ -723,7 +1007,12 @@ def template_detail(template_id: int):
         return render_page("catalog_error"), 503
     if item is None:
         abort(404)
-    return render_page("catalog_detail", item=item)
+    to_review = (reviewable_order(session["profile_id"], template_id)
+                 if session.get("role") == "customer" else None)
+    return render_page(
+        "catalog_detail", item=item, rating=rating_summaries([template_id]).get(template_id),
+        reviews=template_reviews(template_id), to_review=to_review,
+    )
 
 # --- app/account/service.py ---
 # One profile + password flow shared by customers, employees and admins.
@@ -924,7 +1213,7 @@ _DESIGN_IMAGE_RE = re.compile(r"^/img/custom/cd\d+\.png$")
 
 _DESIGN_IMAGE_DIR = Path(__file__).resolve().parent / "static" / "img" / "custom"
 
-_MAX_IMAGE_BYTES = 2_000_000
+_MAX_IMAGE_BYTES = 8_000_000  # PNG xuất ở 300 DPI
 
 _PNG_PREFIX = "data:image/png;base64,"
 
@@ -1076,7 +1365,7 @@ _MAX_ELEMENTS = 30
 
 _MAX_TEXT = 500
 
-_MAX_UPLOAD_BYTES = 3_000_000
+_MAX_UPLOAD_BYTES = 11_000_000
 
 _FONTS = {"Arial", "Georgia", "Courier New", "Times New Roman", "Verdana", "Tahoma", "Trebuchet MS"}
 
@@ -1087,8 +1376,52 @@ _ORIGINS_Y = {"top", "center", "bottom"}
 def _num(value: object, low: float, high: float) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and low <= value <= high
 
-def _validated_content(payload: object, template_content: object) -> dict | None:
-    """Validate the Fabric.js text objects sent by the editor (whitelisted properties only)."""
+class DesignValidationError(ValueError):
+    """Lỗi dữ liệu thiết kế kèm thông báo hiển thị cho khách."""
+
+_UPLOAD_DIR = Path(__file__).resolve().parent / "static" / "img" / "uploads"
+
+_UPLOAD_SRC = re.compile(r"^/img/uploads/(u(\d+)_[0-9a-f]{32}\.(?:png|jpg))$")
+
+_MAX_IMAGES = 10
+
+_MAX_IMAGE_UPLOAD_BYTES = 5_000_000
+
+_MIN_IMAGE_LONG_SIDE = 300
+
+def _validated_image(item: dict, customer_id: int | None, spec: dict | None, width: float, height: float) -> dict | None:
+    """Validate one uploaded-image object (must belong to this customer and be sharp enough)."""
+    src = item.get("src")
+    match = _UPLOAD_SRC.fullmatch(src) if isinstance(src, str) else None
+    if not match or customer_id is None or int(match.group(2)) != int(customer_id):
+        return None
+    left, top = item.get("left"), item.get("top")
+    if not _num(left, -width, 2 * width) or not _num(top, -height, 2 * height):
+        return None
+    scale_x, scale_y = item.get("scaleX", 1), item.get("scaleY", 1)
+    angle = item.get("angle", 0)
+    if not _num(scale_x, 0.01, 50) or not _num(scale_y, 0.01, 50) or not _num(angle, 0, 360):
+        return None
+    try:
+        with Image.open(_UPLOAD_DIR / match.group(1)) as image:
+            native_w, native_h = image.size
+    except (OSError, ValueError):
+        raise DesignValidationError("Một ảnh đã tải lên không còn tồn tại. Hãy xóa ảnh đó và tải lại.")
+    if spec:
+        dpi = 25.4 * spec["px_per_mm"] / max(scale_x, scale_y)
+        if dpi < MIN_IMAGE_DPI - 0.5:
+            raise DesignValidationError(
+                f"Có ảnh quá mờ để in ({int(dpi)} DPI, cần tối thiểu {MIN_IMAGE_DPI} DPI). "
+                "Hãy thu nhỏ ảnh hoặc dùng ảnh có độ phân giải cao hơn.")
+    return {
+        "type": "image", "src": src, "left": float(left), "top": float(top),
+        "scaleX": float(scale_x), "scaleY": float(scale_y), "angle": float(angle),
+        "width": int(native_w), "height": int(native_h),
+    }
+
+def _validated_content(payload: object, template_content: object,
+                       customer_id: int | None = None, spec: dict | None = None) -> dict | None:
+    """Validate the Fabric.js objects sent by the editor (whitelisted properties only): text and uploaded images."""
     if not isinstance(payload, dict):
         return None
     canvas = payload.get("canvas")
@@ -1098,10 +1431,21 @@ def _validated_content(payload: object, template_content: object) -> dict | None
     width, height = canvas.get("width"), canvas.get("height")
     if not _num(width, 50, 2000) or not _num(height, 50, 2000):
         return None
+    if spec and (abs(width - spec["width_mm"] * spec["px_per_mm"]) > 1
+                 or abs(height - spec["height_mm"] * spec["px_per_mm"]) > 1):
+        raise DesignValidationError("Kích thước khung thiết kế không đúng với loại sản phẩm. Hãy tải lại trang.")
     clean = []
+    image_count = 0
     for item in objects:
         if not isinstance(item, dict):
             return None
+        if item.get("type") == "image":
+            image_count += 1
+            image = _validated_image(item, customer_id, spec, width, height) if image_count <= _MAX_IMAGES else None
+            if image is None:
+                return None
+            clean.append(image)
+            continue
         text = item.get("text")
         if not isinstance(text, str) or not text.strip() or len(text) > _MAX_TEXT:
             return None
@@ -1178,10 +1522,46 @@ def new(template_id: int):
     except (TypeError, json.JSONDecodeError):
         template_content = {}
     return render_page(
-        "designs_editor", item=item, design_id=None,
+        "designs_editor", item=item, design_id=None, spec=product_spec(item["product_name"], template_content, item.get("preview_image")),
         elements=[], saved_canvas=None, template_content=template_content,
         background=item.get("preview_image"), background_version=item.get("preview_version", 0),
     )
+
+@designs.post("/upload-image")
+@role_required("customer")
+def upload_image():
+    """Receive a logo / photo, check format, size and resolution, then store a clean re-encoded copy."""
+    file = request.files.get("image")
+    if file is None or not file.filename:
+        return jsonify(error="Vui lòng chọn một tệp ảnh."), 400
+    raw = file.read(_MAX_IMAGE_UPLOAD_BYTES + 1)
+    if len(raw) > _MAX_IMAGE_UPLOAD_BYTES:
+        return jsonify(error="Ảnh vượt quá 5 MB. Vui lòng chọn ảnh nhỏ hơn."), 413
+    Image.MAX_IMAGE_PIXELS = 40_000_000  # chặn ảnh "bom giải nén"
+    try:
+        with Image.open(io.BytesIO(raw)) as source:
+            image_format = source.format
+            if image_format not in {"PNG", "JPEG"}:
+                return jsonify(error="Chỉ chấp nhận ảnh PNG hoặc JPG."), 400
+            source.load()  # giải mã toàn bộ để chắc chắn tệp không hỏng
+            image = ImageOps.exif_transpose(source)
+            width, height = image.size
+            if max(width, height) < _MIN_IMAGE_LONG_SIDE:
+                return jsonify(error=(
+                    f"Ảnh quá nhỏ ({width}×{height} px) nên sẽ bị mờ khi in. "
+                    f"Cần cạnh dài tối thiểu {_MIN_IMAGE_LONG_SIDE} px.")), 400
+            _UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+            extension = "png" if image_format == "PNG" else "jpg"
+            name = f"u{int(session['profile_id'])}_{uuid.uuid4().hex}.{extension}"
+            if extension == "png":
+                if image.mode not in {"RGB", "RGBA", "L"}:
+                    image = image.convert("RGBA")
+                image.save(_UPLOAD_DIR / name, "PNG", optimize=True)
+            else:
+                image.convert("RGB").save(_UPLOAD_DIR / name, "JPEG", quality=95, subsampling=0)
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return jsonify(error="Tệp ảnh không hợp lệ hoặc bị hỏng."), 400
+    return jsonify(src=f"/img/uploads/{name}", width=width, height=height), 201
 
 def _request_image(payload: object) -> tuple[bool, bytes | None]:
     """Return (valid, png). A missing image is allowed; a malformed one is not."""
@@ -1211,7 +1591,11 @@ def save_new(template_id: int):
     except (TypeError, json.JSONDecodeError):
         template_content = {}
     payload = request.get_json(silent=True)
-    content = _validated_content(payload, template_content)
+    try:
+        content = _validated_content(payload, template_content, session["profile_id"],
+                                     product_spec(item["product_name"], template_content, item.get("preview_image")))
+    except DesignValidationError as error:
+        return jsonify(error=str(error)), 400
     image_ok, png = _request_image(payload)
     if content is None or not image_ok:
         return jsonify(error="Dữ liệu thiết kế không hợp lệ."), 400
@@ -1235,7 +1619,7 @@ def edit(design_id: int):
         abort(404)
     return render_page(
         "designs_editor", item={"id": item["template_id"], "name": item["template_name"], "product_name": item["product_name"]},
-        design_id=item["id"], elements=_editor_objects(item["content"]),
+        design_id=item["id"], spec=product_spec(item["product_name"], item.get("template_content"), item.get("preview_image")), elements=_editor_objects(item["content"]),
         saved_canvas=item["content"].get("canvas") if isinstance(item["content"].get("canvas"), dict) else None,
         template_content=item.get("template_content", {}),
         background=item.get("preview_image"), background_version=item.get("preview_version", 0),
@@ -1254,7 +1638,11 @@ def save_edit(design_id: int):
     if item is None:
         abort(404)
     payload = request.get_json(silent=True)
-    content = _validated_content(payload, item.get("template_content"))
+    try:
+        content = _validated_content(payload, item.get("template_content"), session["profile_id"],
+                                     product_spec(item["product_name"], item.get("template_content"), item.get("preview_image")))
+    except DesignValidationError as error:
+        return jsonify(error=str(error)), 400
     image_ok, png = _request_image(payload)
     if content is None or not image_ok:
         return jsonify(error="Dữ liệu thiết kế không hợp lệ."), 400
@@ -1328,6 +1716,11 @@ def customer_address(customer_id: int) -> str:
     finally:
         connection.close()
 
+def customer_phone(customer_id: int) -> str:
+    with _cursor() as cursor:
+        row = cursor.execute("SELECT phone FROM CUSTOMER WHERE customerID = ?", (customer_id,)).fetchone()
+    return (row[0] or "") if row else ""
+
 def owns_design(customer_id: int, design_id: int) -> bool:
     connection = get_connection()
     try:
@@ -1346,19 +1739,20 @@ def owns_design(customer_id: int, design_id: int) -> bool:
     finally:
         connection.close()
 
+def shipping_fee_for(method: str, stored_fee: Any) -> Decimal:
+    """Giá hiện hành theo tên phương thức (đổi trong .env); phương thức khác giữ giá trong database."""
+    name = unicodedata.normalize("NFC", str(method)).casefold()
+    if "tiết kiệm" in name or "tiet kiem" in name:
+        return Decimal(os.getenv("SHIP_FEE_ECONOMY", "20000"))
+    if "nhanh" in name or "express" in name:
+        return Decimal(os.getenv("SHIP_FEE_FAST", "35000"))
+    return Decimal(str(stored_fee))
+
 def shipping_options() -> list[dict[str, Any]]:
-    connection = get_connection()
-    try:
-        cursor = connection.cursor()
-        try:
-            rows = cursor.execute(
-                "SELECT method, fee FROM SHIPMENT GROUP BY method, fee ORDER BY fee, method"
-            ).fetchall()
-            return [{"method": row[0], "fee": row[1]} for row in rows]
-        finally:
-            cursor.close()
-    finally:
-        connection.close()
+    with _cursor() as cursor:
+        rows = cursor.execute("SELECT method, MIN(fee) FROM SHIPMENT GROUP BY method").fetchall()
+    options = [{"method": r[0], "fee": shipping_fee_for(r[0], r[1])} for r in rows]
+    return sorted(options, key=lambda o: (o["fee"], o["method"]))
 
 def cart_items(customer_id: int, quantities: dict[int, int]) -> list[dict[str, Any]]:
     if not quantities:
@@ -1398,11 +1792,15 @@ def cart_items(customer_id: int, quantities: dict[int, int]) -> list[dict[str, A
 def create_order(
     customer_id: int, quantities: dict[int, int], address: str,
     shipping_method: str, shipping_fee: Decimal, payment_method: str,
+    phone: str,
 ) -> int:
     if not quantities:
         raise CheckoutError("Giỏ hàng đang trống.")
     if not address or len(address) > 300:
         raise CheckoutError("Địa chỉ nhận hàng không hợp lệ.")
+    receiver_phone = normalize_phone(phone)
+    if receiver_phone is None:
+        raise CheckoutError("Số điện thoại nhận hàng không hợp lệ (ví dụ 0912345678).")
     if payment_method != ONLINE_PAYMENT_METHOD:
         raise CheckoutError("Cửa hàng chỉ nhận thanh toán trực tuyến (chuyển khoản), không nhận tiền mặt/COD.")
 
@@ -1442,10 +1840,9 @@ def create_order(
                 raise CheckoutError("Tổng tiền vượt giới hạn cho phép của một đơn hàng.")
 
             configured = cursor.execute(
-                "SELECT 1 FROM SHIPMENT WHERE method = ? AND fee = ?",
-                (shipping_method, shipping_fee),
+                "SELECT MIN(fee) FROM SHIPMENT WHERE method = ?", (shipping_method,),
             ).fetchone()
-            if configured is None:
+            if configured[0] is None or shipping_fee_for(shipping_method, configured[0]) != shipping_fee:
                 raise CheckoutError("Phương thức giao hàng không hợp lệ.")
             fee = shipping_fee
             total = subtotal + fee
@@ -1453,9 +1850,9 @@ def create_order(
                 raise CheckoutError("Tổng tiền vượt giới hạn cho phép của một đơn hàng.")
 
             order_row = cursor.execute(
-                "INSERT INTO [ORDER] (address, state, basePrice, customerID) "
-                "OUTPUT INSERTED.orderID VALUES (?, 'Pending', ?, ?)",
-                (address, subtotal, customer_id),
+                "INSERT INTO [ORDER] (address, receiverPhone, state, basePrice, customerID) "
+                "OUTPUT INSERTED.orderID VALUES (?, ?, 'Pending', ?, ?)",
+                (address, receiver_phone, subtotal, customer_id),
             ).fetchone()
             order_id = int(order_row[0])
             for design_id, quantity, price in products:
@@ -1518,7 +1915,7 @@ def get_order(customer_id: int, order_id: int) -> dict[str, Any] | None:
         try:
             header = cursor.execute(
                 "SELECT o.orderID, o.orderDate, o.state, o.address, o.basePrice, "
-                "s.method, s.fee, p.method, p.state, p.total, p.paidAmount "
+                "s.method, s.fee, p.method, p.state, p.total, p.paidAmount, o.receiverPhone "
                 "FROM [ORDER] AS o "
                 "LEFT JOIN SHIPMENT AS s ON s.orderID = o.orderID "
                 "LEFT JOIN PAYMENT AS p ON p.orderID = o.orderID "
@@ -1530,7 +1927,7 @@ def get_order(customer_id: int, order_id: int) -> dict[str, Any] | None:
             details = cursor.execute(
                 "SELECT d.orderDetailsID, d.quantity, d.basePrice, d.total, "
                 "t.designName, p.productName, r.design, r.quality, "
-                "cd.designID, cd.imageUrl, t.imageUrl "
+                "cd.designID, cd.imageUrl, t.imageUrl, r.comment "
                 "FROM ORDER_DETAILS AS d "
                 "JOIN CUSTOM_DESIGN AS cd ON cd.designID = d.designID "
                 "JOIN TEMPLATE AS t ON t.designID = cd.templateID "
@@ -1546,12 +1943,12 @@ def get_order(customer_id: int, order_id: int) -> dict[str, Any] | None:
             ).fetchall()
             return {
                 "id": header[0], "date": header[1], "state": header[2],
-                "address": header[3], "subtotal": header[4],
+                "address": header[3], "subtotal": header[4], "receiver_phone": header[11] or "",
                 "shipping_method": header[5], "shipping_fee": header[6],
                 "payment_method": header[7], "payment_state": header[8], "total": header[9], "paid": header[10] or 0,
                 "details": [{"detail_id": r[0], "quantity": r[1], "unit_price": r[2],
                              "total": r[3], "design_name": r[4], "product_name": r[5],
-                             "design_score": r[6], "quality_score": r[7],
+                             "design_score": r[6], "quality_score": r[7], "comment": r[11],
                              "image": design_thumbnail(r[8], r[9], r[10])[0],
                              "image_version": design_thumbnail(r[8], r[9], r[10])[1]}
                             for r in details],
@@ -1563,7 +1960,8 @@ def get_order(customer_id: int, order_id: int) -> dict[str, Any] | None:
         connection.close()
 
 def submit_review(
-    customer_id: int, order_id: int, detail_id: int, design_score: int, quality_score: int
+    customer_id: int, order_id: int, detail_id: int, design_score: int, quality_score: int,
+    comment: str = "",
 ) -> bool:
     if not 1 <= design_score <= 5 or not 1 <= quality_score <= 5:
         raise ValueError("Điểm đánh giá phải từ 1 đến 5.")
@@ -1583,9 +1981,9 @@ def submit_review(
             if eligible is None:
                 return False
             cursor.execute(
-                "INSERT INTO REVIEW (orderDetailsID, customerID, design, quality) "
-                "VALUES (?, ?, ?, ?)",
-                (detail_id, customer_id, design_score, quality_score),
+                "INSERT INTO REVIEW (orderDetailsID, customerID, design, quality, comment) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (detail_id, customer_id, design_score, quality_score, comment or None),
             )
             connection.commit()
             return True
@@ -1637,6 +2035,7 @@ def review(order_id: int, detail_id: int):
         saved = submit_review(
             session["profile_id"], order_id, detail_id,
             design_score, quality_score,
+            request.form.get("comment", "").strip()[:500],
         )
     except Exception:
         current_app.logger.exception("Order review save failed")
@@ -1807,10 +2206,12 @@ def checkout():
     customer_id = session["profile_id"]
     quantities = _quantities()
     address = request.form.get("address", "").strip() if request.method == "POST" else ""
+    phone = request.form.get("phone", "").strip() if request.method == "POST" else ""
     try:
         items, options, subtotal, _ = _checkout_context(customer_id, quantities, address)
         if request.method == "GET":
             address = customer_address(customer_id)
+            phone = customer_phone(customer_id)
     except Exception:
         current_app.logger.exception("Checkout preparation failed")
         return render_page("catalog_error"), 503
@@ -1831,26 +2232,27 @@ def checkout():
                 customer_id, quantities, address, selected["method"],
                 Decimal(str(selected["fee"])),
                 request.form.get("payment_method", ""),
+                phone,
             )
         except CheckoutError as error:
             flash(str(error), "error")
             return render_page(
                 "cart_checkout", items=items, options=options,
-                address=address, subtotal=subtotal,
+                address=address, phone=phone, subtotal=subtotal,
             ), 400
         except Exception:
             current_app.logger.exception("Order checkout failed")
             flash("Chưa thể tạo đơn. Vui lòng thử lại sau.", "error")
             return render_page(
                 "cart_checkout", items=items, options=options,
-                address=address, subtotal=subtotal,
+                address=address, phone=phone, subtotal=subtotal,
             ), 503
         session.pop("cart", None)
         flash("Đặt hàng thành công. Quét mã QR SePay để thanh toán.", "success")
         return redirect(url_for("orders.detail", order_id=order_id, pay=request.form.get("pay_plan")))
 
     return render_page(
-        "cart_checkout", items=items, options=options, address=address,
+        "cart_checkout", items=items, options=options, address=address, phone=phone,
         subtotal=subtotal,
     )
 
@@ -1885,7 +2287,7 @@ PAYMENT_TRANSITIONS = {
     "Refunded": (),
 }
 
-APPROVAL_LABELS = {"Approved": "Đang sử dụng", "Rejected": "Ngừng sử dụng"}
+APPROVAL_LABELS = {"Pending": "Chờ duyệt", "Approved": "Đã duyệt", "Rejected": "Bị từ chối"}
 
 STAFF_PAGE_SIZE = 20
 
@@ -2003,7 +2405,7 @@ def get_staff_order(order_id: int) -> dict[str, Any] | None:
         header = cursor.execute(
             "SELECT o.orderID, o.orderDate, o.state, o.address, o.basePrice, "
             "c.customerID, c.fullName, c.phone, a.email, s.method, s.fee, "
-            "p.method, p.state, p.time, p.total, p.paidAmount "
+            "p.method, p.state, p.time, p.total, p.paidAmount, o.receiverPhone "
             "FROM [ORDER] AS o "
             "JOIN CUSTOMER AS c ON c.customerID = o.customerID "
             "JOIN ACCOUNT AS a ON a.accountID = c.accountID "
@@ -2047,7 +2449,7 @@ def get_staff_order(order_id: int) -> dict[str, Any] | None:
         })
     return {
         "id": header[0], "date": header[1], "state": header[2], "address": header[3],
-        "subtotal": header[4], "customer_id": header[5], "customer": header[6],
+        "subtotal": header[4], "receiver_phone": header[16] or "", "customer_id": header[5], "customer": header[6],
         "phone": header[7], "email": header[8], "shipping_method": header[9],
         "shipping_fee": header[10] or 0, "payment_method": header[11],
         "payment_state": header[12], "payment_time": header[13], "total": header[14], "paid": header[15] or 0,
@@ -2162,8 +2564,8 @@ def _template_filters(status: str, product_id: int | None, q: str) -> tuple[str,
     clauses: list[str] = []
     params: list[Any] = []
     if status in APPROVAL_LABELS:
-        clauses.append("t.isActive = ?")
-        params.append(1 if status == "Approved" else 0)
+        clauses.append("t.approvalStatus = ?")
+        params.append(status)
     if product_id:
         clauses.append("t.productID = ?")
         params.append(product_id)
@@ -2188,7 +2590,8 @@ def list_staff_templates(status: str, product_id: int | None, q: str, page: int)
     with _cursor() as cursor:
         rows = cursor.execute(
             "SELECT t.designID, t.designName, t.imageUrl, t.basePrice, t.info, "
-            f"CASE WHEN t.isActive = 1 THEN 'Approved' ELSE 'Rejected' END, p.productName {_TEMPLATE_FROM}{where} "
+            "t.approvalStatus, p.productName, t.isActive, t.rejectNote, e.fullName "
+            f"{_TEMPLATE_FROM}LEFT JOIN EMPLOYEE AS e ON e.employeeID = t.designerID{where} "
             "ORDER BY t.designID DESC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
             params,
         ).fetchall()
@@ -2199,6 +2602,7 @@ def list_staff_templates(status: str, product_id: int | None, q: str, page: int)
             "id": r[0], "name": r[1], "preview_image": preview,
             "preview_version": _preview_image_version(preview), "price": r[3],
             "info": r[4] or "", "approval": r[5], "product_name": r[6],
+            "active": bool(r[7]), "note": r[8] or "", "designer": r[9] or "",
         })
     return result
 
@@ -2206,7 +2610,7 @@ def list_staff_templates(status: str, product_id: int | None, q: str, page: int)
 def count_pending_templates() -> int:
     with _cursor() as cursor:
         return int(cursor.execute(
-            "SELECT COUNT(*) FROM TEMPLATE WHERE isActive = 0"
+            "SELECT COUNT(*) FROM TEMPLATE WHERE approvalStatus = 'Pending'"
         ).fetchone()[0])
 
 
@@ -2214,7 +2618,7 @@ def get_staff_template(template_id: int) -> dict[str, Any] | None:
     with _cursor() as cursor:
         r = cursor.execute(
             "SELECT t.designID, t.designName, t.imageUrl, t.content, t.basePrice, t.info, "
-            "t.productID, CASE WHEN t.isActive = 1 THEN 'Approved' ELSE 'Rejected' END "
+            "t.productID, t.approvalStatus, t.isActive "
             "FROM TEMPLATE AS t WHERE t.designID = ?",
             (template_id,),
         ).fetchone()
@@ -2229,29 +2633,30 @@ def get_staff_template(template_id: int) -> dict[str, Any] | None:
     preview = _preview_image_path(r[2])
     return {
         "id": r[0], "name": r[1], "image_url": r[2], "content": content, "price": r[4],
-        "info": r[5] or "", "product_id": r[6], "approval": r[7],
+        "info": r[5] or "", "product_id": r[6], "approval": r[7], "active": bool(r[8]),
         "preview_image": preview, "preview_version": _preview_image_version(preview),
     }
 
 
 def save_template(
     template_id: int | None, *, name: str, product_id: int, price: int, info: str,
-    image_url: str | None, content: dict[str, Any], approval: str,
+    image_url: str | None, content: dict[str, Any], approval: str, active: bool,
 ) -> int:
     payload = json.dumps(content, ensure_ascii=False, separators=(",", ":"))
     with _cursor(commit=True) as cursor:
         if template_id is None:
             row = cursor.execute(
-                "INSERT INTO TEMPLATE (designName, imageUrl, content, basePrice, info, productID, isActive, designerID, designerRole) "
-                "OUTPUT INSERTED.designID VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (name, image_url, payload, price, info or None, product_id, int(approval == "Approved"),
-                 *((session["profile_id"], "Designer") if session.get("staff_role") == "designer" else (None, None))),
+                "INSERT INTO TEMPLATE (designName, imageUrl, content, basePrice, info, productID, isActive, designerID, designerRole, approvalStatus) "
+                "OUTPUT INSERTED.designID VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (name, image_url, payload, price, info or None, product_id, int(active),
+                 *((session["profile_id"], "Designer") if session.get("staff_role") == "designer" else (None, None)),
+                 approval),
             ).fetchone()
             return int(row[0])
         cursor.execute(
             "UPDATE TEMPLATE SET designName = ?, imageUrl = ?, content = ?, basePrice = ?, "
-            "info = ?, productID = ?, isActive = ? WHERE designID = ?",
-            (name, image_url, payload, price, info or None, product_id, int(approval == "Approved"), template_id),
+            "info = ?, productID = ?, isActive = ?, approvalStatus = ?, rejectNote = NULL WHERE designID = ?",
+            (name, image_url, payload, price, info or None, product_id, int(active), approval, template_id),
         )
         if cursor.rowcount != 1:
             raise LookupError("Template not found")
@@ -2269,10 +2674,20 @@ def delete_template(template_id: int) -> None:
     set_template_active(template_id, False)
 
 
-def review_template(template_id: int, decision: str) -> None:
+def review_template(template_id: int, decision: str, note: str = "") -> None:
+    """Admin duyệt (hiện cho khách) hoặc từ chối (ẩn, kèm lý do)."""
     if decision not in ("approve", "reject"):
         raise StaffError("Thao tác không hợp lệ.")
-    set_template_active(template_id, decision == "approve")
+    if decision == "reject" and not note:
+        raise StaffError("Vui lòng nhập lý do từ chối để nhân viên thiết kế chỉnh sửa.")
+    approved = decision == "approve"
+    with _cursor(commit=True) as cursor:
+        cursor.execute(
+            "UPDATE TEMPLATE SET approvalStatus = ?, isActive = ?, rejectNote = ? WHERE designID = ?",
+            ("Approved" if approved else "Rejected", int(approved), None if approved else note, template_id),
+        )
+        if cursor.rowcount != 1:
+            raise LookupError("Template not found")
 
 
 def update_template_price(template_id: int, price: int) -> None:
@@ -2652,7 +3067,13 @@ def _dashboard_context(role: str) -> dict[str, Any]:
             {"title": "Quản lý mẫu thiết kế", "desc": "Tạo mới, chỉnh sửa và theo dõi trạng thái các mẫu thiết kế.", "url": url_for("staff.templates")},
         ]
     if role == "admin":
+        try:
+            pending = count_pending_templates()
+        except Exception:
+            current_app.logger.exception("Pending template count failed")
+            pending, failed = 0, True
         menu = [
+            {"title": f"Duyệt thiết kế ({pending})", "desc": "Mẫu mới hoặc vừa sửa đang chờ bạn duyệt.", "url": url_for("staff.templates", status="Pending")},
             {"title": "Bảng giá", "desc": "Điều chỉnh giá theo mẫu.", "url": url_for("admin.prices")},
             {"title": "Đơn hàng", "desc": "Tiếp nhận, kiểm tra và theo dõi đơn.", "url": url_for("staff.order_list")},
             {"title": "Quản lý mẫu", "desc": "Tạo, sửa, xóa mẫu thiết kế.", "url": url_for("staff.templates")},
@@ -3070,16 +3491,18 @@ def _template_form(template_id: int | None):
             content[key] = values[key]
         else:
             content.pop(key, None)
-    if existing is None:
-        approval = "Approved"
+    if not is_admin:  # nhân viên tạo/sửa: chờ admin duyệt lại
+        approval, active = "Pending", False
+    elif existing is None:
+        approval, active = "Approved", True
     else:
-        approval = existing["approval"]
+        approval, active = existing["approval"], existing["active"]
     try:
         saved_id = save_template(
             template_id, name=values["name"], product_id=int(values["product_id"]),
             price=int(values["price"]), info=values["info"],
             image_url=new_image or (existing["image_url"] if existing else None),
-            content=content, approval=approval,
+            content=content, approval=approval, active=active,
         )
     except LookupError:
         remove_template_image(new_image)
@@ -3147,10 +3570,11 @@ def template_delete(template_id: int):
 
 # ---- admin: template review ----
 @staff.post("/templates/<int:template_id>/review")
-@staff_required("templates")
+@role_required("admin")
 def template_review(template_id: int):
     try:
-        review_template(template_id, request.form.get("decision", ""))
+        review_template(template_id, request.form.get("decision", ""),
+                        request.form.get("note", "").strip()[:500])
     except LookupError:
         abort(404)
     except StaffError as error:
@@ -3160,7 +3584,7 @@ def template_review(template_id: int):
         flash("Chưa thể lưu quyết định duyệt. Vui lòng thử lại.", "error")
     else:
         flash("Đã lưu quyết định duyệt mẫu.", "success")
-    return redirect(url_for("staff.templates", status="Rejected"))
+    return redirect(url_for("staff.templates", status="Pending"))
 
 
 # ---- admin: prices ----
@@ -3408,7 +3832,7 @@ def create_app() -> Flask:
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=_as_bool("SESSION_COOKIE_SECURE", False),
         PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
-        MAX_CONTENT_LENGTH=6_000_000,
+        MAX_CONTENT_LENGTH=12_000_000,
         WTF_CSRF_ENABLED=True,
         EMPLOYEE_REGISTRATION_CODE=os.getenv("EMPLOYEE_REGISTRATION_CODE", "").strip(),
         ADMIN_REGISTRATION_CODE=os.getenv("ADMIN_REGISTRATION_CODE", "").strip(),

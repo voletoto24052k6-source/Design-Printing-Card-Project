@@ -446,3 +446,27 @@ body.role-customercare{--gold:#8dbfe8;--gold-hi:#b7d9f5;--gold-dark:#6a9fca;--wi
 @media(max-width:720px){
   .studio-intro-banner{padding:1.1rem 1rem;margin-bottom:1.4rem;border-radius:14px}
 }
+/* ---------- đánh giá & duyệt mẫu ---------- */
+.stars{color:var(--muted);letter-spacing:.08em;white-space:nowrap}
+.stars span{opacity:.35}
+.stars .on{color:var(--gold);opacity:1}
+.rating-line{margin:.35rem 0}
+.reviews{margin-top:1.6rem;scroll-margin-top:6rem}
+.review-item{padding:.9rem 0;border-top:1px solid var(--line)}
+.review-item p{margin:.25rem 0;overflow-wrap:anywhere}
+.star-input{border:0;margin:0;padding:0}
+.star-input div{display:flex;flex-direction:row-reverse;justify-content:flex-end}
+.star-input input,.sr-only{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;clip-path:inset(50%)}
+.star-input label{font-size:1.8rem;padding:0 .12rem;cursor:pointer;color:var(--muted)}
+.star-input input:checked~label,.star-input label:hover,.star-input label:hover~label{color:var(--gold)}
+.star-input input:focus-visible+label{outline:2px solid var(--gold);border-radius:4px}
+.review-comment{flex-basis:100%}
+.review-comment textarea,.review-decision input{display:block;width:100%;margin-top:.4rem;padding:.6rem .75rem;border:1px solid var(--field-line);border-radius:10px;background:var(--field);color:var(--ink);font:inherit}
+.review-decision{margin-top:.8rem}
+.checkout-layout input[type="tel"]{display:block;width:100%;margin-top:.42rem;padding:.78rem .9rem;border:1px solid var(--field-line);border-radius:10px;background:var(--field);color:var(--ink);font:inherit}
+.image-hint{font-size:.85rem;margin:.6rem 0 0}
+.image-status{list-style:none;margin:.5rem 0 0;padding:0;font-size:.88rem}
+.image-status li{margin-top:.3rem;padding:.35rem .6rem;border-radius:8px;border:1px solid var(--line)}
+.image-status .dpi-ok{border-color:#16a34a;color:#166534}
+.image-status .dpi-warn{border-color:#d97706;color:#92400e}
+.image-status .dpi-bad{border-color:#dc2626;color:#991b1b}
