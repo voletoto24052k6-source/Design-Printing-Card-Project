@@ -1739,8 +1739,31 @@ def owns_design(customer_id: int, design_id: int) -> bool:
     finally:
         connection.close()
 
+# Nhận hàng tại cửa hàng: không phí vận chuyển, khách không cần nhập địa chỉ giao hàng.
+PICKUP_METHOD = "Nhận tại cửa hàng"
+PICKUP_FEE = Decimal("0")
+
+def is_pickup(method: Any) -> bool:
+    return unicodedata.normalize("NFC", str(method or "")).strip().casefold() == PICKUP_METHOD.casefold()
+
+def shop_address() -> str:
+    """Địa chỉ cửa hàng để khách đến nhận (đặt SHOP_ADDRESS trong .env)."""
+    return os.getenv("SHOP_ADDRESS", "").strip()
+
+def pickup_address_text() -> str:
+    """Nội dung lưu vào cột address của đơn nhận tại cửa hàng."""
+    address = shop_address()
+    return f"{PICKUP_METHOD}: {address}" if address else PICKUP_METHOD
+
+def order_state_label(state: str, shipping_method: Any = None) -> str:
+    if state == "Shipping" and is_pickup(shipping_method):
+        return "Sẵn sàng nhận tại cửa hàng"
+    return ORDER_STATE_LABELS.get(state, state)
+
 def shipping_fee_for(method: str, stored_fee: Any) -> Decimal:
     """Giá hiện hành theo tên phương thức (đổi trong .env); phương thức khác giữ giá trong database."""
+    if is_pickup(method):
+        return PICKUP_FEE
     name = unicodedata.normalize("NFC", str(method)).casefold()
     if "tiết kiệm" in name or "tiet kiem" in name:
         return Decimal(os.getenv("SHIP_FEE_ECONOMY", "20000"))
@@ -1751,8 +1774,10 @@ def shipping_fee_for(method: str, stored_fee: Any) -> Decimal:
 def shipping_options() -> list[dict[str, Any]]:
     with _cursor() as cursor:
         rows = cursor.execute("SELECT method, MIN(fee) FROM SHIPMENT GROUP BY method").fetchall()
-    options = [{"method": r[0], "fee": shipping_fee_for(r[0], r[1])} for r in rows]
-    return sorted(options, key=lambda o: (o["fee"], o["method"]))
+    options = [{"method": r[0], "fee": shipping_fee_for(r[0], r[1])} for r in rows if not is_pickup(r[0])]
+    options.sort(key=lambda o: (o["fee"], o["method"]))
+    options.append({"method": PICKUP_METHOD, "fee": PICKUP_FEE})  # luôn có, đặt cuối để mặc định vẫn là giao hàng
+    return options
 
 def cart_items(customer_id: int, quantities: dict[int, int]) -> list[dict[str, Any]]:
     if not quantities:
@@ -1796,7 +1821,10 @@ def create_order(
 ) -> int:
     if not quantities:
         raise CheckoutError("Giỏ hàng đang trống.")
-    if not address or len(address) > 300:
+    pickup = is_pickup(shipping_method)
+    if pickup:
+        address = pickup_address_text()
+    elif not address or len(address) > 300:
         raise CheckoutError("Địa chỉ nhận hàng không hợp lệ.")
     receiver_phone = normalize_phone(phone)
     if receiver_phone is None:
@@ -1839,11 +1867,16 @@ def create_order(
             if subtotal > max_total:
                 raise CheckoutError("Tổng tiền vượt giới hạn cho phép của một đơn hàng.")
 
-            configured = cursor.execute(
-                "SELECT MIN(fee) FROM SHIPMENT WHERE method = ?", (shipping_method,),
-            ).fetchone()
-            if configured[0] is None or shipping_fee_for(shipping_method, configured[0]) != shipping_fee:
-                raise CheckoutError("Phương thức giao hàng không hợp lệ.")
+            if pickup:
+                if shipping_fee != PICKUP_FEE:
+                    raise CheckoutError("Phương thức giao hàng không hợp lệ.")
+                shipping_method = PICKUP_METHOD
+            else:
+                configured = cursor.execute(
+                    "SELECT MIN(fee) FROM SHIPMENT WHERE method = ?", (shipping_method,),
+                ).fetchone()
+                if configured[0] is None or shipping_fee_for(shipping_method, configured[0]) != shipping_fee:
+                    raise CheckoutError("Phương thức giao hàng không hợp lệ.")
             fee = shipping_fee
             total = subtotal + fee
             if total > max_total:
@@ -3845,6 +3878,7 @@ def create_app() -> Flask:
         deposit_amount=deposit_amount, DEPOSIT_PERCENT=DEPOSIT_PERCENT,
         ONLINE_PAYMENT_METHOD=ONLINE_PAYMENT_METHOD, sepay_qr=sepay_qr, BANK_INFO=bank_info(), bank_qr_url=bank_qr_url,
         CONTACT=contact_info(), zalo_link=zalo_link,
+        is_pickup=is_pickup, order_state_label=order_state_label, SHOP_ADDRESS=shop_address(),
     )
     app.jinja_env.filters["money"] = lambda value: "{:,.0f} ₫".format(value or 0)
     app.jinja_env.filters["dt"] = lambda value: value.strftime("%d/%m/%Y %H:%M") if hasattr(value, "strftime") else (value or "")

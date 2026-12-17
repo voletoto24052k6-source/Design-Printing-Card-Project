@@ -412,9 +412,11 @@ Không có quyền | PrintCard
 <div class="checkout-layout"><section class="dashboard-card"><h2>Thông tin giao hàng</h2>
 <form method="post" action="{{ url_for('cart.checkout') }}">
 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-<label>Địa chỉ nhận hàng<textarea name="address" maxlength="300" required>{{ address }}</textarea></label>
+<label id="address-field">Địa chỉ nhận hàng<textarea name="address" maxlength="300" required>{{ address }}</textarea></label>
 <label>Số điện thoại nhận hàng<input name="phone" type="tel" maxlength="15" autocomplete="tel" required value="{{ phone }}" placeholder="0912345678"></label>
-<label>Phương thức giao hàng<select name="shipping_option" required>{% for option in options %}<option value="{{ loop.index0 }}" data-fee="{{ option.fee|int }}">{{ option.method }} · {{ "{:,.0f}".format(option.fee) }} ₫</option>{% endfor %}</select></label>
+<label>Phương thức giao hàng<select name="shipping_option" required>{% for option in options %}<option value="{{ loop.index0 }}" data-fee="{{ option.fee|int }}" data-pickup="{{ 1 if is_pickup(option.method) else 0 }}">{{ option.method }} · {{ "{:,.0f}".format(option.fee) }} ₫</option>{% endfor %}</select></label>
+<div class="notice" id="pickup-note" style="display:none"><strong>Nhận hàng tại cửa hàng · Miễn phí vận chuyển</strong>
+<p class="muted">{% if SHOP_ADDRESS %}Địa chỉ: {{ SHOP_ADDRESS }}. {% endif %}Khi đơn sẵn sàng, cửa hàng sẽ báo cho bạn. Bạn không cần nhập địa chỉ giao hàng.</p></div>
 <input type="hidden" name="payment_method" value="{{ ONLINE_PAYMENT_METHOD }}">
 <fieldset><legend>Bạn muốn thanh toán</legend>
 <label><input type="radio" name="pay_plan" value="deposit" checked> Đặt cọc {{ DEPOSIT_PERCENT }}%</label>
@@ -439,6 +441,10 @@ Không có quyền | PrintCard
   function update() {
     var opt = select.options[select.selectedIndex];
     var fee = opt ? parseInt(opt.dataset.fee, 10) || 0 : 0;
+    var pick = !!opt && opt.dataset.pickup === '1';
+    var field = document.getElementById('address-field'), note = document.getElementById('pickup-note');
+    if (field) { field.style.display = pick ? 'none' : ''; var ta = field.querySelector('textarea'); if (ta) ta.required = !pick; }
+    if (note) note.style.display = pick ? '' : 'none';
     var total = subtotal + fee, deposit = Math.round(total * rate / 100);
     document.getElementById('sum-ship').textContent = fmt(fee);
     document.getElementById('sum-total').textContent = fmt(total);
@@ -537,7 +543,7 @@ Không có quyền | PrintCard
 
 {% elif page == 'staff_order_detail' %}
 <p><a href="{{ url_for('staff.order_list') }}">← Danh sách đơn hàng</a></p>
-<section class="page-heading"><p class="eyebrow">ĐƠN HÀNG #{{ item.id }}</p><h1>{{ ORDER_STATE_LABELS.get(item.state, item.state) }}</h1><p class="muted">Đặt lúc {{ item.date|dt }}</p></section>
+<section class="page-heading"><p class="eyebrow">ĐƠN HÀNG #{{ item.id }}</p><h1>{{ order_state_label(item.state, item.shipping_method) }}</h1><p class="muted">Đặt lúc {{ item.date|dt }}</p></section>
 <div class="checkout-layout">
 <section class="dashboard-card"><h2>Sản phẩm &amp; tệp thiết kế</h2>
 {% for line in item.details %}<div class="order-line">{% if line.image %}<img class="cart-thumb" src="{{ url_for('static', filename=line.image, v=line.image_version) }}" alt="Thiết kế {{ line.design_name }}">{% endif %}
@@ -549,7 +555,7 @@ Không có quyền | PrintCard
 <section class="dashboard-card"><h2>Khách hàng</h2>
 <p><strong>{{ item.customer }}</strong></p><p>{{ item.phone or '—' }} · {{ item.email }}</p>{% set zl = zalo_link(item.phone) %}{% if zl %}<p><a class="button secondary" href="{{ zl }}" target="_blank" rel="noopener">Nhắn Zalo cho khách</a></p>{% endif %}<p>Địa chỉ nhận: {{ item.address }}</p><p>SĐT nhận hàng: {{ item.receiver_phone or '—' }}</p>
 <h2>Trạng thái đơn</h2>
-{% if can_manage %}{% if order_next %}<div class="action-row">{% for s in order_next %}<form method="post" action="{{ url_for('staff.order_set_state', order_id=item.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="new_state" value="{{ s }}"><button type="submit" {% if s == 'Processing' and item.payment_state != 'Paid' %}disabled title="Cần xác nhận đã nhận cọc trước"{% endif %} {% if s != 'Cancelled' %}{% else %}class="secondary" onclick="return confirm('Hủy đơn #{{ item.id }}?')"{% endif %}>{% if s == 'Cancelled' %}Hủy đơn{% else %}→ {{ ORDER_STATE_LABELS[s] }}{% endif %}</button></form>{% endfor %}</div>{% else %}<p class="muted">Đơn đã ở trạng thái cuối.</p>{% endif %}{% else %}<p class="muted">Tài khoản của bạn chỉ có quyền xem đơn hàng.</p>{% endif %}
+{% if can_manage %}{% if order_next %}<div class="action-row">{% for s in order_next %}<form method="post" action="{{ url_for('staff.order_set_state', order_id=item.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="new_state" value="{{ s }}"><button type="submit" {% if s == 'Processing' and item.payment_state != 'Paid' %}disabled title="Cần xác nhận đã nhận cọc trước"{% endif %} {% if s != 'Cancelled' %}{% else %}class="secondary" onclick="return confirm('Hủy đơn #{{ item.id }}?')"{% endif %}>{% if s == 'Cancelled' %}Hủy đơn{% else %}→ {{ order_state_label(s, item.shipping_method) }}{% endif %}</button></form>{% endfor %}</div>{% else %}<p class="muted">Đơn đã ở trạng thái cuối.</p>{% endif %}{% else %}<p class="muted">Tài khoản của bạn chỉ có quyền xem đơn hàng.</p>{% endif %}
 <h2>Thanh toán</h2>
 <p>{{ item.payment_method or '—' }} · <span class="badge pay-{{ (item.payment_state or '')|lower }}">{{ PAYMENT_LABELS.get(item.payment_state, item.payment_state or '—') }}</span>{% if item.payment_time %} · {{ item.payment_time|dt }}{% endif %}</p>
 {% if can_manage and payment_next %}<div class="action-row">{% for s in payment_next %}<form method="post" action="{{ url_for('staff.order_set_payment', order_id=item.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="new_state" value="{{ s }}"><button class="{% if s != 'Paid' %}secondary{% endif %}" type="submit"{% if s == 'Paid' %} onclick="return confirm('Xác nhận đã nhận đủ {{ "{:,.0f}".format(deposit_amount(item.total if item.total is not none else item.subtotal)) }} ₫ tiền cọc cho đơn #{{ item.id }}?')"{% elif s == 'Failed' %} onclick="return confirm('Đánh dấu KHÔNG nhận được tiền cọc của đơn #{{ item.id }}?')"{% elif s == 'Refunded' %} onclick="return confirm('Xác nhận đã hoàn tiền cho đơn #{{ item.id }}?')"{% endif %}>{% if s == 'Paid' %}Xác nhận đã nhận tiền{% elif s == 'Failed' %}Không nhận được cọc{% elif s == 'Refunded' %}Đã hoàn tiền{% else %}{{ PAYMENT_LABELS[s] }}{% endif %}</button></form>{% endfor %}</div>{% endif %}
